@@ -101,12 +101,12 @@ export function AppShell() {
   if (mobile) {
     banner = (
       <Banner
-        title="BitChord is better in the app."
-        detail="Phone browsers can’t run the BitChord extension. The Android app has everything."
+        title="Breve Music is designed for desktop."
+        detail="Use the desktop app to index and stream your local or rclone library."
         action={
-          <a className={bannerButtonClass} href={config.androidAppUrl} target="_blank" rel="noreferrer">
-            Get the App
-          </a>
+          <PrefetchLink className={bannerButtonClass} to="/settings/sources">
+            Sources
+          </PrefetchLink>
         }
       />
     );

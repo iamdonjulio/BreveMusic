@@ -16,7 +16,7 @@ export default function ContentSettingsPage() {
             <div className={settingsUi.rowText}>
               <span>Local Lossless Audio</span>
               <span className={settingsUi.rowDetail}>
-                BitChord plays audio directly from your indexed local &amp; rclone library without video or cloud streams.
+                Breve Music plays audio directly from your indexed local &amp; rclone library without video or cloud streams.
               </span>
             </div>
           </div>

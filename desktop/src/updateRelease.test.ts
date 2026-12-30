@@ -3,7 +3,7 @@ import { LATEST_RELEASE_API, isNewer, pickAsset, readRelease, tagNamesVersion } 
 
 const asset = (name: string, extra: Record<string, unknown> = {}) => ({
   name,
-  browser_download_url: `https://github.com/TeamBitChord/BitChord-PC/releases/download/v1.12/${name}`,
+  browser_download_url: `https://github.com/iamdonjulio/BreveMusic/releases/download/v1.12/${name}`,
   state: 'uploaded',
   size: 100,
   digest: `sha256:${'a'.repeat(64)}`,
@@ -11,17 +11,17 @@ const asset = (name: string, extra: Record<string, unknown> = {}) => ({
 });
 
 const ASSETS = [
-  asset('BitChord-1.12.0-win-x64.exe'),
-  asset('BitChord-1.12.0-mac-arm64.dmg'),
-  asset('BitChord-1.12.0-mac-x64.dmg'),
-  asset('BitChord-1.12.0-linux-x86_64.AppImage'),
-  asset('BitChord-1.12.0-linux-amd64.deb'),
+  asset('Breve-Music-1.12.0-win-x64.exe'),
+  asset('Breve-Music-1.12.0-mac-arm64.dmg'),
+  asset('Breve-Music-1.12.0-mac-x64.dmg'),
+  asset('Breve-Music-1.12.0-linux-x86_64.AppImage'),
+  asset('Breve-Music-1.12.0-linux-amd64.deb'),
   asset('SHA256SUMS'),
 ];
 
 const release = (extra: Record<string, unknown> = {}) => ({
   tag_name: 'v1.12',
-  html_url: 'https://github.com/TeamBitChord/BitChord-PC/releases/tag/v1.12',
+  html_url: 'https://github.com/iamdonjulio/BreveMusic/releases/tag/v1.12',
   body: '## What’s new\n- Updates',
   draft: false,
   prerelease: false,
@@ -30,8 +30,8 @@ const release = (extra: Record<string, unknown> = {}) => ({
 });
 
 describe('updateRelease', () => {
-  it('reads releases from the BitChord-PC repository only', () => {
-    expect(LATEST_RELEASE_API).toBe('https://api.github.com/repos/TeamBitChord/BitChord-PC/releases/latest');
+  it('reads releases from the BreveMusic repository only', () => {
+    expect(LATEST_RELEASE_API).toBe('https://api.github.com/repos/iamdonjulio/BreveMusic/releases/latest');
   });
 
   it('compares versions numerically, padding missing parts', () => {
@@ -50,7 +50,7 @@ describe('updateRelease', () => {
   it('matches a release tag to the app version by its numbers', () => {
     // The release's tag drops the patch: v1.11 is the app's 1.11.0.
     expect(tagNamesVersion('v1.11', '1.11.0')).toBe(true);
-    expect(tagNamesVersion('BitChord v1.11', '1.11.0')).toBe(true);
+    expect(tagNamesVersion('Breve Music v1.11', '1.11.0')).toBe(true);
     expect(tagNamesVersion('1.11.0', '1.11.0')).toBe(true);
     expect(tagNamesVersion('v1.11.1', '1.11.0')).toBe(false);
     expect(tagNamesVersion('v1.12', '1.11.0')).toBe(false);
@@ -59,34 +59,34 @@ describe('updateRelease', () => {
   });
 
   it("picks this machine's installer", () => {
-    expect(pickAsset(ASSETS, 'nsis', 'x64')?.name).toBe('BitChord-1.12.0-win-x64.exe');
-    expect(pickAsset(ASSETS, 'nsis', 'arm64')?.name).toBe('BitChord-1.12.0-win-x64.exe');
-    expect(pickAsset(ASSETS, 'dmg', 'arm64')?.name).toBe('BitChord-1.12.0-mac-arm64.dmg');
-    expect(pickAsset(ASSETS, 'dmg', 'x64')?.name).toBe('BitChord-1.12.0-mac-x64.dmg');
-    expect(pickAsset(ASSETS, 'appimage', 'x64')?.name).toBe('BitChord-1.12.0-linux-x86_64.AppImage');
-    expect(pickAsset(ASSETS, 'deb', 'x64')?.name).toBe('BitChord-1.12.0-linux-amd64.deb');
+    expect(pickAsset(ASSETS, 'nsis', 'x64')?.name).toBe('Breve-Music-1.12.0-win-x64.exe');
+    expect(pickAsset(ASSETS, 'nsis', 'arm64')?.name).toBe('Breve-Music-1.12.0-win-x64.exe');
+    expect(pickAsset(ASSETS, 'dmg', 'arm64')?.name).toBe('Breve-Music-1.12.0-mac-arm64.dmg');
+    expect(pickAsset(ASSETS, 'dmg', 'x64')?.name).toBe('Breve-Music-1.12.0-mac-x64.dmg');
+    expect(pickAsset(ASSETS, 'appimage', 'x64')?.name).toBe('Breve-Music-1.12.0-linux-x86_64.AppImage');
+    expect(pickAsset(ASSETS, 'deb', 'x64')?.name).toBe('Breve-Music-1.12.0-linux-amd64.deb');
     expect(pickAsset(ASSETS, 'deb', 'arm64')).toBeNull();
   });
 
   it('lets Apple silicon fall back to the Intel build, but not the other way', () => {
     const intelOnly = ASSETS.filter((a) => !a.name.includes('arm64'));
-    expect(pickAsset(intelOnly, 'dmg', 'arm64')?.name).toBe('BitChord-1.12.0-mac-x64.dmg');
+    expect(pickAsset(intelOnly, 'dmg', 'arm64')?.name).toBe('Breve-Music-1.12.0-mac-x64.dmg');
     const armOnly = ASSETS.filter((a) => !a.name.includes('mac-x64'));
     expect(pickAsset(armOnly, 'dmg', 'x64')).toBeNull();
   });
 
   it('keeps the published digest and size, and skips assets still uploading', () => {
     expect(pickAsset(ASSETS, 'nsis', 'x64')).toMatchObject({ size: 100, sha256: 'a'.repeat(64) });
-    expect(pickAsset([asset('BitChord-1.12.0-win-x64.exe', { digest: 'nonsense' })], 'nsis', 'x64')?.sha256).toBeNull();
-    expect(pickAsset([asset('BitChord-1.12.0-win-x64.exe', { state: 'starter' })], 'nsis', 'x64')).toBeNull();
+    expect(pickAsset([asset('Breve-Music-1.12.0-win-x64.exe', { digest: 'nonsense' })], 'nsis', 'x64')?.sha256).toBeNull();
+    expect(pickAsset([asset('Breve-Music-1.12.0-win-x64.exe', { state: 'starter' })], 'nsis', 'x64')).toBeNull();
   });
 
   it('offers a newer release with its notes and installer', () => {
     expect(readRelease(release(), '1.11.0', 'nsis', 'x64')).toEqual({
       version: '1.12',
-      releaseUrl: 'https://github.com/TeamBitChord/BitChord-PC/releases/tag/v1.12',
+      releaseUrl: 'https://github.com/iamdonjulio/BreveMusic/releases/tag/v1.12',
       notes: '## What’s new\n- Updates',
-      asset: expect.objectContaining({ name: 'BitChord-1.12.0-win-x64.exe' }),
+      asset: expect.objectContaining({ name: 'Breve-Music-1.12.0-win-x64.exe' }),
     });
   });
 
@@ -103,6 +103,6 @@ describe('updateRelease', () => {
   it('still offers a release without an installer for this machine, for its release page', () => {
     const update = readRelease(release({ assets: [] }), '1.11.0', 'nsis', 'x64');
     expect(update?.asset).toBeNull();
-    expect(update?.releaseUrl).toContain('TeamBitChord/BitChord-PC');
+    expect(update?.releaseUrl).toContain('iamdonjulio/BreveMusic');
   });
 });

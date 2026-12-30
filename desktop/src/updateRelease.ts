@@ -1,15 +1,8 @@
 /**
- * What an update check reads from GitHub, kept free of Electron so it can be
- * tested on its own: which release is newer than the running app, and which
- * of its installers this machine takes. updates.ts does the fetching,
- * downloading and installing.
- *
- * Releases come from this repository only (TeamBitChord/BitChord-PC): the
- * Android app's releases in kushagrasinghx/BitChord carry their own
- * version numbers and never a desktop installer to update to.
+ * Releases come from iamdonjulio/BreveMusic.
  */
 
-export const UPDATE_REPO = 'TeamBitChord/BitChord-PC';
+export const UPDATE_REPO = 'iamdonjulio/BreveMusic';
 export const LATEST_RELEASE_API = `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`;
 export const RELEASES_PAGE = `https://github.com/${UPDATE_REPO}/releases/latest`;
 

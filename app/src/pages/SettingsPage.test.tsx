@@ -53,7 +53,7 @@ afterEach(() => {
 });
 
 describe('SettingsPage colophon', () => {
-  it('renders BitChord Desktop with its version in the footer, and hides it during search', () => {
+  it('renders Breve Music with its version in the footer, and hides it during search', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     act(() => {
       root.render(
@@ -67,20 +67,18 @@ describe('SettingsPage colophon', () => {
 
     const footer = host.querySelector('footer');
     expect(footer).not.toBeNull();
-    expect(footer!.textContent).toContain('BitChord Desktop v1.11.0');
+    expect(footer!.textContent).toContain('Breve Music v1.11.0');
     expect(footer!.textContent).toContain('GitHub');
-    expect(footer!.textContent).toContain('Developer');
-    expect(footer!.textContent).toContain('Discord');
-    expect(footer!.textContent).toContain('Website');
+    expect(footer!.textContent).toContain('Releases');
     expect(footer!.textContent).toContain('Local-first lossless player · rclone HTTP & SQLite');
 
     const githubLink = Array.from(footer!.querySelectorAll('a')).find((a) => a.textContent === 'GitHub')!;
     act(() => githubLink.click());
-    expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/TeamBitChord/BitChord-PC');
+    expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/iamdonjulio/BreveMusic');
 
-    const devLink = Array.from(footer!.querySelectorAll('a')).find((a) => a.textContent === 'Developer')!;
-    act(() => devLink.click());
-    expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/TeamBitChord/BitChord-PC/graphs/contributors');
+    const releasesLink = Array.from(footer!.querySelectorAll('a')).find((a) => a.textContent === 'Releases')!;
+    act(() => releasesLink.click());
+    expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/iamdonjulio/BreveMusic/releases');
 
     const input = host.querySelector('input[aria-label="Search settings"]') as HTMLInputElement;
     act(() => {

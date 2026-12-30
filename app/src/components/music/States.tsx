@@ -9,15 +9,15 @@ export const stateStyles = {
 };
 
 /** In place of a YouTube page when the extension isn't installed (prompt §1): an invitation, not an error. */
-export function NeedsExtension({ what = 'YouTube Music' }: { what?: string }) {
+export function NeedsExtension({ what = 'your library' }: { what?: string }) {
   return (
     <div className={stateStyles.state}>
-      <p className={stateStyles.title}>Browse {what} with the BitChord extension</p>
+      <p className={stateStyles.title}>Configure a source for {what}</p>
       <p className={stateStyles.detail}>
-        The extension lets this page reach YouTube Music from your own browser. Addons and lyrics work without it.
+        Add an rclone source in Settings to index and play your music library locally.
       </p>
-      <PrefetchLink to="/extension" className={stateStyles.button}>
-        Get the Extension
+      <PrefetchLink to="/settings/sources" className={stateStyles.button}>
+        Open Sources
       </PrefetchLink>
     </div>
   );

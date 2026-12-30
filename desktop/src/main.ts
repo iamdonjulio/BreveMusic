@@ -143,7 +143,7 @@ function createMainWindow(): void {
     height: 820,
     minWidth: 760,
     minHeight: 560,
-    title: 'BitChord',
+    title: 'Breve Music',
     show: false,
     backgroundColor: '#000000',
     autoHideMenuBar: true,

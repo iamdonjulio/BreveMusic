@@ -1,9 +1,9 @@
-# BitChord desktop: Windows (NSIS installer), macOS (DMG, Apple silicon and
+# Breve Music desktop: Windows (NSIS installer), macOS (DMG, Apple silicon and
 # Intel) and Linux (AppImage and .deb). Built in CI by
 # .github/workflows/desktop.yml, one runner per OS.
 appId: in.bitchord.desktop
-productName: BitChord
-copyright: Copyright © Kushagra Singh
+productName: Breve Music
+copyright: Copyright © Breve Music Contributors
 directories:
   output: release
   buildResources: build
@@ -19,7 +19,7 @@ asar: true
 asarUnpack:
   - out/*.node
 npmRebuild: false
-artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+artifactName: Breve-Music-${version}-${os}-${arch}.${ext}
 
 win:
   target:
@@ -30,6 +30,7 @@ nsis:
   perMachine: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
+  shortcutName: Breve Music
 
 mac:
   category: public.app-category.music
@@ -48,10 +49,10 @@ mac:
 
 linux:
   # The package name (@bitchord/desktop) can't name a file; Linux programs are lowercase.
-  executableName: bitchord
+  executableName: breve-music
   category: AudioVideo;Audio;Player
-  maintainer: Kushagra Singh
-  synopsis: Music player for YouTube Music
+  maintainer: Breve Music
+  synopsis: Local-first lossless desktop audio player
   target:
     - target: AppImage
       arch: [x64]
