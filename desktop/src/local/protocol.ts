@@ -22,9 +22,24 @@ export function isPathInsideFolders(targetPath: string, folders: LocalFolderEntr
 
 export async function resolveLocalSourceTrack(
   trackId: string,
-  db: Pick<LibraryDatabase, 'getTrackById' | 'getSourceConfig'>,
+  db: Pick<LibraryDatabase, 'getTrackById' | 'getSourceConfig'> & Partial<Pick<LibraryDatabase, 'getCompletedDownloadPath'>>,
 ): Promise<ResolvedLocalAudio | null> {
   if (!trackId || trackId.includes('/') || trackId.includes('\\')) return null;
+
+  // Offline-first: serve completed downloaded local copy if present on disk.
+  const downloadedPath = db.getCompletedDownloadPath?.(trackId) ?? null;
+  if (downloadedPath) {
+    const dlInfo = await stat(downloadedPath).catch(() => null);
+    if (dlInfo?.isFile()) {
+      const ext = extname(downloadedPath).toLowerCase();
+      return {
+        path: downloadedPath,
+        mime: mimeForAudioExt(ext) ?? 'application/octet-stream',
+        sizeBytes: dlInfo.size,
+      };
+    }
+  }
+
   const track = db.getTrackById(trackId);
   if (!track || track.source !== 'local' || !track.sourcePath) return null;
 

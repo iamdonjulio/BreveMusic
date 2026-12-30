@@ -16,6 +16,14 @@ import { PlaylistChoices } from '@/components/music/TrackMenu';
 import { prepareTracks, type ListContext } from '@/components/music/play';
 import { useSignedIn } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
+import { desktop } from '@/desktop';
+import {
+  cancelCloudTrackDownload,
+  deleteCloudTrackDownload,
+  initCloudDownloadsSync,
+  queueCloudAlbumDownload,
+  useCloudDownloads,
+} from '@/playback/cloudDownloadsStore';
 import {
   cancelAlbumDownload,
   collectionDownloadProgress,
@@ -130,6 +138,71 @@ function AlbumDownloadMenuRow({
     void Promise.all(existingIds.map((id) => verifyDownloadedTrack(id)));
   }, [uniqueTracks, downloaded]);
 
+  const cloudByTrack = useCloudDownloads((s) => s.byTrackId);
+  useEffect(() => {
+    initCloudDownloadsSync();
+  }, []);
+
+  if (desktop?.cloudDownloads) {
+    const cloudTracks = uniqueTracks.filter((t) => !t.videoId.startsWith('loc_'));
+    const completedCount = cloudTracks.filter((t) => cloudByTrack[t.videoId]?.status === 'completed').length;
+    const inFlight = cloudTracks.filter((t) => {
+      const st = cloudByTrack[t.videoId]?.status;
+      return st === 'queued' || st === 'downloading';
+    });
+    const allCloudDownloaded = cloudTracks.length > 0 && completedCount === cloudTracks.length;
+
+    if (inFlight.length > 0) {
+      return (
+        <MenuItem
+          icon={<DownloadProgressRing fraction={completedCount / Math.max(1, cloudTracks.length)} size={17} />}
+          onSelect={() => {
+            onClose();
+            for (const t of inFlight) void cancelCloudTrackDownload(t.videoId);
+          }}
+        >
+          Cancel album download
+        </MenuItem>
+      );
+    }
+
+    if (allCloudDownloaded) {
+      return (
+        <MenuItem
+          icon={
+            <span className="text-primary">
+              <DownloadedIcon size={17} />
+            </span>
+          }
+          trailing={<span className="type-caption-1 font-medium text-primary">Remove</span>}
+          onSelect={() => {
+            onClose();
+            for (const t of cloudTracks) void deleteCloudTrackDownload(t.videoId);
+            toast(`Removed ${cloudTracks.length} local cop${cloudTracks.length === 1 ? 'y' : 'ies'}`);
+          }}
+        >
+          Downloaded
+        </MenuItem>
+      );
+    }
+
+    return (
+      <MenuItem
+        icon={<DownloadIcon size={17} />}
+        description={completedCount > 0 ? `${cloudTracks.length - completedCount} of ${cloudTracks.length} remaining` : null}
+        disabled={cloudTracks.length === 0}
+        onSelect={() => {
+          onClose();
+          void queueCloudAlbumDownload(albumId).then((queued) =>
+            toast(queued.length > 0 ? `Queued ${queued.length} track${queued.length === 1 ? '' : 's'}` : 'Already downloaded'),
+          );
+        }}
+      >
+        Download Album
+      </MenuItem>
+    );
+  }
+
   useEffect(() => {
     if (batch) {
       wasDownloading.current = true;
@@ -142,6 +215,66 @@ function AlbumDownloadMenuRow({
     }
     wasDownloading.current = false;
   }, [batch, allDownloaded, onClose]);
+
+  if (desktop?.cloudDownloads) {
+    const cloudTracks = uniqueTracks.filter((t) => !t.videoId.startsWith('loc_'));
+    const completedCount = cloudTracks.filter((t) => cloudByTrack[t.videoId]?.status === 'completed').length;
+    const inFlight = cloudTracks.filter((t) => {
+      const st = cloudByTrack[t.videoId]?.status;
+      return st === 'queued' || st === 'downloading';
+    });
+    const allCloudDownloaded = cloudTracks.length > 0 && completedCount === cloudTracks.length;
+
+    if (inFlight.length > 0) {
+      return (
+        <MenuItem
+          icon={<DownloadProgressRing fraction={completedCount / Math.max(1, cloudTracks.length)} size={17} />}
+          onSelect={() => {
+            onClose();
+            for (const t of inFlight) void cancelCloudTrackDownload(t.videoId);
+          }}
+        >
+          Cancel album download
+        </MenuItem>
+      );
+    }
+
+    if (allCloudDownloaded) {
+      return (
+        <MenuItem
+          icon={
+            <span className="text-primary">
+              <DownloadedIcon size={17} />
+            </span>
+          }
+          trailing={<span className="type-caption-1 font-medium text-primary">Remove</span>}
+          onSelect={() => {
+            onClose();
+            for (const t of cloudTracks) void deleteCloudTrackDownload(t.videoId);
+            toast(`Removed ${cloudTracks.length} local cop${cloudTracks.length === 1 ? 'y' : 'ies'}`);
+          }}
+        >
+          Downloaded
+        </MenuItem>
+      );
+    }
+
+    return (
+      <MenuItem
+        icon={<DownloadIcon size={17} />}
+        description={completedCount > 0 ? `${cloudTracks.length - completedCount} of ${cloudTracks.length} remaining` : null}
+        disabled={cloudTracks.length === 0}
+        onSelect={() => {
+          onClose();
+          void queueCloudAlbumDownload(albumId).then((queued) =>
+            toast(queued.length > 0 ? `Queued ${queued.length} track${queued.length === 1 ? '' : 's'}` : 'Already downloaded'),
+          );
+        }}
+      >
+        Download Album
+      </MenuItem>
+    );
+  }
 
   if (batch) {
     const fraction = collectionDownloadProgress(batch, active);
@@ -438,6 +571,26 @@ export function AlbumActions({
           </div>
         )}
       </div>
+      {desktop?.cloudDownloads && kind === 'album' && playableTracks.some((t) => !t.videoId.startsWith('loc_')) && (
+        <button
+          type="button"
+          className={detailButton.circle}
+          aria-label={`Download ${albumTitle}`}
+          title="Download Album"
+          onClick={(event) => {
+            event.stopPropagation();
+            void queueCloudAlbumDownload(albumId).then((queued) =>
+              toast(
+                queued.length > 0
+                  ? `Queued ${queued.length} track${queued.length === 1 ? '' : 's'} for offline`
+                  : 'Album already downloaded',
+              ),
+            );
+          }}
+        >
+          <DownloadIcon size={17} />
+        </button>
+      )}
       {batch && (
         <button
           type="button"

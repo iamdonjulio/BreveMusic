@@ -31,7 +31,16 @@ import { albumHref, artistHref, formatDuration } from '@/components/music/links'
 import { isTrackRowCurrent } from '@/components/music/nowPlayingMatch';
 import { playList, shuffleList, type ListContext } from '@/components/music/play';
 import type { Track } from '@/data/music/types';
+import { sourceTrackToUiTrack } from '@/data/music/sourceAdapter';
 import { desktop } from '@/desktop';
+import {
+  cancelCloudTrackDownload,
+  deleteCloudTrackDownload,
+  initCloudDownloadsSync,
+  refreshCloudDownloads,
+  retryCloudTrackDownload,
+  useCloudDownloads,
+} from '@/playback/cloudDownloadsStore';
 import {
   cancelAlbumDownload,
   cancelDownload,
@@ -346,11 +355,23 @@ function ActiveDownloadsStrip({ entriesById }: { entriesById: Map<string, Downlo
   const activeMeta = useDownloads((s) => s.activeMeta);
   const collections = useDownloads((s) => s.collections);
   const failed = useDownloads((s) => s.failed);
+  const cloudItems = useCloudDownloads((s) => s.items);
+
+  const cloudActive = cloudItems.filter((i) => i.status === 'queued' || i.status === 'downloading');
+  const cloudFailed = cloudItems.filter((i) => i.status === 'failed');
 
   const activeEntries = Object.entries(active);
   const collectionEntries = Object.values(collections);
   const failedEntries = Object.entries(failed);
-  if (!activeEntries.length && !collectionEntries.length && !failedEntries.length) return null;
+  if (
+    !activeEntries.length &&
+    !collectionEntries.length &&
+    !failedEntries.length &&
+    !cloudActive.length &&
+    !cloudFailed.length
+  ) {
+    return null;
+  }
 
   return (
     <section
@@ -360,11 +381,61 @@ function ActiveDownloadsStrip({ entriesById }: { entriesById: Map<string, Downlo
       <div className="flex items-center justify-between border-b border-divider px-4 py-2.5 type-subhead-emphasized uppercase tracking-[0.08em] text-secondary">
         <span>Active Queue</span>
         <span className="tabular-nums">
-          {collectionEntries.length + activeEntries.length} running
-          {failedEntries.length > 0 ? ` · ${failedEntries.length} failed` : ''}
+          {collectionEntries.length + activeEntries.length + cloudActive.length} running
+          {failedEntries.length + cloudFailed.length > 0 ? ` · ${failedEntries.length + cloudFailed.length} failed` : ''}
         </span>
       </div>
       <div className="divide-y divide-divider">
+        {cloudActive.map((item) => {
+          const frac = item.totalBytes > 0 ? Math.min(1, item.bytesDownloaded / item.totalBytes) : 0;
+          const pct = item.status === 'queued' ? 'Queued' : item.totalBytes > 0 ? `${Math.round(frac * 100)}%` : '…';
+          return (
+            <div key={item.trackId} className="flex items-center gap-3 px-4 py-2.5">
+              <span className="text-primary">
+                <DownloadProgressRing fraction={frac} size={18} stopSquare />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate type-body text-primary">{item.track?.title ?? item.trackId}</div>
+                <div className="truncate type-caption-1 text-secondary">
+                  {[item.track?.artist, item.totalBytes > 0 ? `${formatFileSize(item.bytesDownloaded)} / ${formatFileSize(item.totalBytes)}` : null]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </div>
+              </div>
+              <span className="type-caption-1 font-semibold text-primary tabular-nums">{pct}</span>
+              <button
+                type="button"
+                onClick={() => void cancelCloudTrackDownload(item.trackId)}
+                className="rounded-pill bg-quaternary px-2.5 py-1 type-caption-1 text-primary hover:brightness-125"
+              >
+                Cancel
+              </button>
+            </div>
+          );
+        })}
+        {cloudFailed.map((item) => (
+          <div key={item.trackId} className="flex items-center gap-3 px-4 py-2.5">
+            <AlertCircle size={17} className="shrink-0 text-red" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate type-body text-primary">{item.track?.title ?? item.trackId}</div>
+              <div className="truncate type-caption-1 text-red">{item.error || 'Download failed'}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void deleteCloudTrackDownload(item.trackId)}
+              className="rounded-pill bg-quaternary px-2.5 py-1 type-caption-1 text-secondary hover:text-primary"
+            >
+              Dismiss
+            </button>
+            <button
+              type="button"
+              onClick={() => void retryCloudTrackDownload(item.trackId)}
+              className="rounded-pill bg-quaternary px-2.5 py-1 type-caption-1 font-semibold text-primary hover:brightness-125"
+            >
+              Retry
+            </button>
+          </div>
+        ))}
         {collectionEntries.map((batch) => {
           const fraction = collectionDownloadProgress(batch, active);
           const pct = Math.round(fraction * 100);
@@ -456,6 +527,7 @@ export default function DownloadsPage() {
   const navigate = useNavigate();
   const downloaded = useDownloads((s) => s.downloaded);
   const meta = useDownloads((s) => s.meta);
+  const cloudItems = useCloudDownloads((s) => s.items);
 
   const [tab, setTab] = useState<DownloadsTab>('songs');
   const [sort, setSort] = useState<DownloadsSort>('recent');
@@ -475,7 +547,8 @@ export default function DownloadsPage() {
   const refreshDisk = useCallback(async () => {
     setSyncing(true);
     try {
-      await syncDownloadsWithDisk();
+      initCloudDownloadsSync();
+      await Promise.all([syncDownloadsWithDisk(), refreshCloudDownloads()]);
     } finally {
       setSyncing(false);
     }
@@ -499,7 +572,27 @@ export default function DownloadsPage() {
     return () => document.removeEventListener('pointerdown', onPointerDown, true);
   }, [searchOpen, searchQuery]);
 
-  const allEntries = useMemo(() => buildDownloadedEntries(downloaded, meta), [downloaded, meta]);
+  const allEntries = useMemo(() => {
+    const legacy = buildDownloadedEntries(downloaded, meta);
+    const seen = new Set(legacy.map((e) => e.videoId));
+    const cloudCompleted: DownloadedEntry[] = [];
+    for (const item of cloudItems) {
+      if (item.status !== 'completed' || seen.has(item.trackId) || !item.track) continue;
+      seen.add(item.trackId);
+      const extMatch = /\.([a-z0-9]+)$/i.exec(item.localPath);
+      cloudCompleted.push({
+        videoId: item.trackId,
+        path: item.localPath,
+        track: sourceTrackToUiTrack(item.track),
+        ext: (extMatch?.[1] ?? item.track.format ?? 'flac').toLowerCase(),
+        sizeBytes: item.totalBytes || item.track.size || 0,
+        downloadedAt: item.downloadedAt ?? 0,
+        lyricsExt: null,
+        animatedArtExt: null,
+      });
+    }
+    return [...cloudCompleted, ...legacy];
+  }, [downloaded, meta, cloudItems]);
   const entriesById = useMemo(() => new Map(allEntries.map((e) => [e.videoId, e])), [allEntries]);
 
   const normalizedQuery = searchOpen ? searchQuery.trim().toLowerCase() : '';
@@ -567,7 +660,17 @@ export default function DownloadsPage() {
     const ids = Array.from(selectedIds);
     if (!ids.length) return;
     exitSelection();
-    await removeDownloadsByIds(ids, `Removed ${ids.length} downloaded song${ids.length === 1 ? '' : 's'}`);
+    const cloudSet = new Set(cloudItems.map((i) => i.trackId));
+    const cloudIds = ids.filter((id) => cloudSet.has(id));
+    const legacyIds = ids.filter((id) => !cloudSet.has(id));
+    for (const id of cloudIds) {
+      await deleteCloudTrackDownload(id);
+    }
+    if (legacyIds.length > 0) {
+      await removeDownloadsByIds(legacyIds, `Removed ${legacyIds.length} downloaded song${legacyIds.length === 1 ? '' : 's'}`);
+    } else if (cloudIds.length > 0) {
+      toast(`Removed ${cloudIds.length} local cop${cloudIds.length === 1 ? 'y' : 'ies'}`);
+    }
   };
 
   const nowPlaying = usePlayer((s) => s.nowPlaying);
@@ -1316,15 +1419,19 @@ export default function DownloadsPage() {
               Scan folder
             </MenuItem>
           )}
-          {desktop?.downloads?.reveal && (
+          {(desktop?.cloudDownloads?.openDir || desktop?.downloads?.reveal) && (
             <MenuItem
               icon={<FolderOpen size={17} />}
               onSelect={() => {
                 setMoreAnchor(null);
-                void desktop!.downloads!.reveal(null);
+                if (desktop?.cloudDownloads?.openDir) {
+                  void desktop.cloudDownloads.openDir();
+                } else {
+                  void desktop!.downloads!.reveal(null);
+                }
               }}
             >
-              Open Songs Folder
+              Open Folder
             </MenuItem>
           )}
           <MenuItem

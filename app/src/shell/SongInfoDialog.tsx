@@ -10,6 +10,7 @@ import { fetchSongInfo, type SongInfoData } from '@/data/music/songInfo';
 import type { Track } from '@/data/music/types';
 import { usePlayer } from '@/state/player';
 import { copyText } from '@/state/toast';
+import { openEditTags } from './EditTagsDialog';
 import { describeStream } from './NerdStats';
 
 /** Track metadata sheet: local file/source telemetry plus optional MusicBrainz lookup for missing tags. */
@@ -165,9 +166,20 @@ function SongInfoCard({ track }: { track: Track }) {
         ))}
       </dl>
 
-      <div className="border-t border-white/12 p-2">
+      <div className="flex gap-2 border-t border-white/12 p-2">
+        {desktop?.metadata && (
+          <button
+            className="flex-1 rounded-[18px] py-2.5 text-[15px] font-medium text-white/85 hover:bg-white/10"
+            onClick={() => {
+              close();
+              openEditTags(track);
+            }}
+          >
+            Edit Tags
+          </button>
+        )}
         <button
-          className="w-full rounded-[18px] py-2.5 text-[15px] font-semibold text-white hover:bg-white/10"
+          className="flex-1 rounded-[18px] py-2.5 text-[15px] font-semibold text-white hover:bg-white/10"
           onClick={close}
         >
           Done

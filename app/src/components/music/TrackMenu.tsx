@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Minus, MoreHorizontal, Plus } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Minus, MoreHorizontal, Plus, Tag } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
@@ -7,6 +7,7 @@ import {
   ArtistIcon,
   AutomixIcon,
   CopyLogIcon,
+  DownloadIcon,
   DownloadedIcon,
   HistoryIcon,
   InfoIcon,
@@ -37,7 +38,13 @@ import {
   useSignedIn,
 } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
-import { getDesktopLogHeading } from '@/desktop';
+import { desktop, getDesktopLogHeading } from '@/desktop';
+import {
+  cancelCloudTrackDownload,
+  deleteCloudTrackDownload,
+  queueCloudTrackDownload,
+  useCloudDownloadItem,
+} from '@/playback/cloudDownloadsStore';
 import { removeDownloadedTrack, useDownloads } from '@/playback/download';
 import type { QueueSource } from '@/playback/queue/timeline';
 import {
@@ -66,6 +73,7 @@ import { artistCredits, artistOpenTarget } from '@/lib/artistCredits';
 import { ArtistChoices } from './ArtistChoices';
 import { describeStream } from '@/shell/NerdStats';
 import { albumPageFor, artistPageFor } from '@/shell/nowPlayingLinks';
+import { openEditTags } from '@/shell/EditTagsDialog';
 import { openSongInfo } from '@/shell/SongInfoDialog';
 import { usePlayer } from '@/state/player';
 import { copyText, toast } from '@/state/toast';
@@ -400,6 +408,56 @@ function copyLog(track: Track) {
 
 function DownloadedRemoveRow({ track, onClose }: { track: Track; onClose: () => void }) {
   const downloadedPath = useDownloads((s) => s.downloaded[track.videoId]);
+  const cloudItem = useCloudDownloadItem(track.videoId);
+
+  if (cloudItem?.status === 'completed') {
+    return (
+      <MenuItem
+        icon={
+          <span className="text-primary">
+            <DownloadedIcon size={17} />
+          </span>
+        }
+        trailing={<span className="type-caption-1 font-medium text-primary">Remove</span>}
+        onSelect={() => {
+          onClose();
+          void deleteCloudTrackDownload(track.videoId).then(() => toast('Removed local copy'));
+        }}
+      >
+        Remove Download
+      </MenuItem>
+    );
+  }
+
+  if (cloudItem?.status === 'queued' || cloudItem?.status === 'downloading') {
+    return (
+      <MenuItem
+        icon={<DownloadIcon size={17} />}
+        trailing={<span className="type-caption-1 font-medium text-secondary">Cancel</span>}
+        onSelect={() => {
+          onClose();
+          void cancelCloudTrackDownload(track.videoId);
+        }}
+      >
+        {cloudItem.status === 'queued' ? 'Queued for download' : 'Downloading…'}
+      </MenuItem>
+    );
+  }
+
+  if (desktop?.cloudDownloads && !track.videoId.startsWith('loc_')) {
+    return (
+      <MenuItem
+        icon={<DownloadIcon size={17} />}
+        onSelect={() => {
+          onClose();
+          void queueCloudTrackDownload(track.videoId).then(() => toast('Added to downloads'));
+        }}
+      >
+        Download
+      </MenuItem>
+    );
+  }
+
   if (!downloadedPath) return null;
   return (
     <MenuItem
@@ -575,6 +633,11 @@ function TrackMenuItems({
       <MenuItem icon={<InfoIcon size={17} />} onSelect={() => (onClose(), openSongInfo(track))}>
         Song Info
       </MenuItem>
+      {desktop?.metadata && (
+        <MenuItem icon={<Tag size={16} />} onSelect={() => (onClose(), openEditTags(track))}>
+          Edit Tags
+        </MenuItem>
+      )}
 
       {nowPlaying && (
         <>

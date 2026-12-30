@@ -154,6 +154,7 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     scan: (sourceId: string, options?: { force?: boolean }) =>
       ipcRenderer.invoke('bitchord-library:scan', sourceId, options),
     health: (sourceId: string) => ipcRenderer.invoke('bitchord-library:health', sourceId),
+    resolveStream: (trackId: string) => ipcRenderer.invoke('bitchord-library:resolve-stream', trackId),
     onScanProgress: (callback: (progress: unknown) => void) => {
       const handler = (_event: unknown, value: unknown) => callback(value);
       ipcRenderer.on('bitchord-library:scan-progress', handler);
@@ -181,6 +182,28 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
       ipcRenderer.on('bitchord-rclone:statuses-change', handler);
       return () => ipcRenderer.removeListener('bitchord-rclone:statuses-change', handler);
     },
+  },
+  cloudDownloads: {
+    list: () => ipcRenderer.invoke('bitchord-cloud-downloads:list'),
+    get: (trackId: string) => ipcRenderer.invoke('bitchord-cloud-downloads:get', trackId),
+    queueTrack: (trackId: string) => ipcRenderer.invoke('bitchord-cloud-downloads:queue-track', trackId),
+    queueAlbum: (albumId: string) => ipcRenderer.invoke('bitchord-cloud-downloads:queue-album', albumId),
+    cancel: (trackId: string) => ipcRenderer.invoke('bitchord-cloud-downloads:cancel', trackId),
+    retry: (trackId: string) => ipcRenderer.invoke('bitchord-cloud-downloads:retry', trackId),
+    delete: (trackId: string) => ipcRenderer.invoke('bitchord-cloud-downloads:delete', trackId),
+    getDir: () => ipcRenderer.invoke('bitchord-cloud-downloads:get-dir'),
+    setDir: (dir: string) => ipcRenderer.invoke('bitchord-cloud-downloads:set-dir', dir),
+    pickDir: () => ipcRenderer.invoke('bitchord-cloud-downloads:pick-dir'),
+    openDir: () => ipcRenderer.invoke('bitchord-cloud-downloads:open-dir'),
+    onChange: (callback: (items: unknown) => void) => {
+      const handler = (_event: unknown, value: unknown) => callback(value);
+      ipcRenderer.on('bitchord-cloud-downloads:change', handler);
+      return () => ipcRenderer.removeListener('bitchord-cloud-downloads:change', handler);
+    },
+  },
+  metadata: {
+    read: (trackId: string) => ipcRenderer.invoke('bitchord-metadata:read', trackId),
+    save: (trackId: string, edits: unknown) => ipcRenderer.invoke('bitchord-metadata:save', trackId, edits),
   },
   updates: {
     snapshot: () => ipcRenderer.invoke('bitchord-update:snapshot'),

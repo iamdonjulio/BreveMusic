@@ -104,6 +104,7 @@ export default function SourcesSettingsPage() {
   const [defaultsOpen, setDefaultsOpen] = useState(false);
   const [defaultRclonePath, setDefaultRclonePath] = useState('');
   const [defaultConfigPath, setDefaultConfigPath] = useState('');
+  const [downloadsDir, setDownloadsDir] = useState('');
 
   const [addingRclone, setAddingRclone] = useState(false);
   const [newName, setNewName] = useState('');
@@ -133,6 +134,12 @@ export default function SourcesSettingsPage() {
         if (!cfg) return;
         setLocalFolders(cfg.folders);
         setLocalSyncOnLaunch(Boolean(cfg.syncOnLaunch));
+      });
+    }
+
+    if (desktop?.cloudDownloads) {
+      void desktop.cloudDownloads.getDir().then((dir) => {
+        if (dir) setDownloadsDir(dir);
       });
     }
 
@@ -857,6 +864,38 @@ export default function SourcesSettingsPage() {
               );
             })
           )}
+        </section>
+
+        {/* ---- Downloads Folder ---- */}
+        <h2 className={settingsUi.sectionHeader}>Offline Downloads</h2>
+        <section className={settingsUi.group}>
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="type-body text-primary">Downloads Folder</div>
+              <div className="truncate font-mono text-[12px] text-secondary" title={downloadsDir || undefined}>
+                {downloadsDir || 'Music/Breve Music'}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                className={settingsUi.secondaryButton}
+                onClick={async () => {
+                  const picked = await desktop?.cloudDownloads?.pickDir();
+                  if (picked) setDownloadsDir(picked);
+                }}
+              >
+                Browse
+              </button>
+              <button
+                type="button"
+                className={settingsUi.secondaryButton}
+                onClick={() => void desktop?.cloudDownloads?.openDir()}
+              >
+                Open Folder
+              </button>
+            </div>
+          </div>
         </section>
 
         {/* ---- Additional Sources (Jellyfin Phase 2) ---- */}

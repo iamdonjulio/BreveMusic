@@ -106,3 +106,53 @@ export interface SourceHealth {
   ok: boolean;
   message?: string;
 }
+
+export type DownloadStatus = 'queued' | 'downloading' | 'completed' | 'failed';
+
+export interface DownloadRecord {
+  trackId: string;
+  remoteSourceId: SourceId;
+  localPath: string;
+  status: DownloadStatus;
+  bytesDownloaded: number;
+  totalBytes: number;
+  error: string | null;
+  downloadedAt: number | null;
+}
+
+export interface DownloadListItem extends DownloadRecord {
+  track: SourceTrack | null;
+}
+
+export interface EditableTrackTags {
+  title?: string;
+  artist?: string;
+  album?: string;
+  albumArtist?: string;
+  trackNumber?: number | null;
+  discNumber?: number | null;
+  year?: number | null;
+  genre?: string | null;
+  label?: string | null;
+  copyright?: string | null;
+  isrc?: string | null;
+  lyrics?: string | null;
+  artworkDataUrl?: string | null;
+  clearArtwork?: boolean;
+}
+
+export interface DetailedTrackTags {
+  title: string;
+  artist: string;
+  album: string;
+  albumArtist: string;
+  trackNumber: number | null;
+  discNumber: number | null;
+  year: number | null;
+  genre: string | null;
+  label: string | null;
+  copyright: string | null;
+  isrc: string | null;
+  lyrics: string | null;
+  artworkDataUrl: string | null;
+}

@@ -27,6 +27,7 @@
     "vitest": "^5.0.4"
   },
   "dependencies": {
-    "music-metadata": "^13.10.0"
+    "music-metadata": "^13.10.0",
+    "node-taglib-sharp": "^6.0.3"
   }
 }

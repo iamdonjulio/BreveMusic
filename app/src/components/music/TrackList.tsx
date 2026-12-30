@@ -1,8 +1,15 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useRef, useState } from 'react';
 import { PrefetchLink } from '@/components/PrefetchLink';
+import { DownloadIcon, DownloadedIcon, DownloadProgressRing } from '@/components/icons/MenuIcons';
 import { PauseIcon, PlayIcon } from '@/components/icons/Transport';
 import type { ArtistRef, Track } from '@/data/music/types';
+import { desktop } from '@/desktop';
+import {
+  cancelCloudTrackDownload,
+  queueCloudTrackDownload,
+  useCloudDownloadItem,
+} from '@/playback/cloudDownloadsStore';
 import { usePlayer } from '@/state/player';
 import { Artwork } from './Artwork';
 import { ExplicitBadge } from './ExplicitBadge';
@@ -80,6 +87,52 @@ function Artists({ artists }: { artists: ArtistRef[] }) {
         );
       })}
     </>
+  );
+}
+
+function RowDownloadButton({ trackId, title }: { trackId: string; title: string }) {
+  const item = useCloudDownloadItem(trackId);
+  if (!desktop?.cloudDownloads || trackId.startsWith('loc_')) return null;
+
+  if (item?.status === 'completed') {
+    return (
+      <span className="inline-grid size-6 shrink-0 place-items-center text-primary" title="Downloaded locally">
+        <DownloadedIcon size={14} />
+      </span>
+    );
+  }
+
+  if (item?.status === 'queued' || item?.status === 'downloading') {
+    const frac = item.totalBytes > 0 ? item.bytesDownloaded / item.totalBytes : 0;
+    return (
+      <button
+        type="button"
+        className="inline-grid size-6 shrink-0 place-items-center rounded-full text-primary hover:bg-quinary"
+        aria-label={`Cancel download for ${title}`}
+        title="Downloading… (click to cancel)"
+        onClick={(e) => {
+          e.stopPropagation();
+          void cancelCloudTrackDownload(trackId);
+        }}
+      >
+        <DownloadProgressRing fraction={frac} size={15} stopSquare />
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className="inline-grid size-6 shrink-0 place-items-center rounded-full text-secondary opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 hover:bg-quinary hover:text-primary"
+      aria-label={`Download ${title}`}
+      title="Download for offline"
+      onClick={(e) => {
+        e.stopPropagation();
+        void queueCloudTrackDownload(trackId);
+      }}
+    >
+      <DownloadIcon size={14} />
+    </button>
   );
 }
 
@@ -202,7 +255,8 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
           </div>
         </>
       )}
-      <div className={`${cell} ${time[variant]} ${dimmed}`}>
+      <div className={`${cell} ${time[variant]} ${dimmed} gap-1.5`}>
+        <RowDownloadButton trackId={track.videoId} title={track.title} />
         {/* The ⋯ button (TrackMenu) takes the time's place on hover, as Apple's rows do. */}
         <span className={unavailable ? undefined : 'group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-open]]/row:invisible'}>
           {unavailable === 'missing' ? 'Not found' : formatDuration(track.durationSec)}

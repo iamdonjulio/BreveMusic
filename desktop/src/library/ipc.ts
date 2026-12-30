@@ -10,9 +10,11 @@ import {
   type SourcePlaybackState,
 } from '@bitchord/shared/sources';
 import { DEV } from '../appPaths';
+import { CloudDownloadManager } from '../downloads/manager';
 import { addLocalFolder, loadLocalConfig, removeLocalFolder, saveLocalConfig } from '../local/config';
-import { LOCAL_SRC_SCHEME } from '../local/indexer';
+import { LOCAL_SRC_SCHEME, localStreamUrl } from '../local/indexer';
 import { handleLocalSourceRequest } from '../local/protocol';
+import { readTrackDetailedTags, saveTrackTags } from '../metadata/writer';
 import {
   createRcloneSource,
   getRcloneSource,
@@ -33,6 +35,7 @@ type FromPage = (event: { sender: Electron.WebContents; senderFrame?: Electron.W
 
 let dbInstance: LibraryDatabase | null = null;
 let registryInstance: SourceRegistry | null = null;
+let downloadManagerInstance: CloudDownloadManager | null = null;
 
 export function getLibraryDb(): LibraryDatabase {
   if (!dbInstance) {
@@ -51,6 +54,13 @@ export function getSourceRegistry(): SourceRegistry {
   return registryInstance;
 }
 
+export function getDownloadManager(): CloudDownloadManager {
+  if (!downloadManagerInstance) {
+    downloadManagerInstance = new CloudDownloadManager(getLibraryDb());
+  }
+  return downloadManagerInstance;
+}
+
 export async function closeLibraryDb(): Promise<void> {
   if (registryInstance) {
     await registryInstance.rclonePool.stopAll().catch(() => {});
@@ -58,6 +68,7 @@ export async function closeLibraryDb(): Promise<void> {
   dbInstance?.close();
   dbInstance = null;
   registryInstance = null;
+  downloadManagerInstance = null;
 }
 
 export function registerArtworkProtocol(): void {
@@ -95,8 +106,16 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
   const db = getLibraryDb();
   const registry = getSourceRegistry();
   const rclonePool = registry.rclonePool;
+  const downloadManager = getDownloadManager();
   registerArtworkProtocol();
   registerLocalSourceProtocol();
+
+  downloadManager.onChange((items) => {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('bitchord-cloud-downloads:change', items);
+    }
+  });
 
   const sendScanProgress = (progress: unknown) => {
     const win = getMainWindow();
@@ -358,5 +377,91 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     });
     if (result.canceled || !result.filePaths[0]) return null;
     return result.filePaths[0];
+  });
+
+  // ---- Offline-first stream resolution & Cloud Downloads IPC -------------------
+
+  ipcMain.handle('bitchord-library:resolve-stream', (event, trackId: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string' || !trackId) return null;
+    const track = db.getTrackById(trackId);
+    if (!track) return null;
+    const downloadedPath = db.getCompletedDownloadPath(trackId);
+    if (downloadedPath) {
+      return { url: localStreamUrl(trackId), isLocal: true, localPath: downloadedPath };
+    }
+    return { url: track.streamUrl, isLocal: track.source === 'local', localPath: null };
+  });
+
+  ipcMain.handle('bitchord-cloud-downloads:list', (event) => {
+    return fromPage(event) ? downloadManager.listDownloads() : [];
+  });
+
+  ipcMain.handle('bitchord-cloud-downloads:get', (event, trackId: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string') return null;
+    return downloadManager.getDownload(trackId);
+  });
+
+  ipcMain.handle('bitchord-cloud-downloads:queue-track', (event, trackId: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string') return null;
+    return downloadManager.queueTrack(trackId);
+  });
+
+  ipcMain.handle('bitchord-cloud-downloads:queue-album', (event, albumId: unknown) => {
+    if (!fromPage(event) || typeof albumId !== 'string') return [];
+    return downloadManager.queueAlbum(albumId);
+  });
+
+  ipcMain.handle('bitchord-cloud-downloads:cancel', (event, trackId: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string') return false;
+    return downloadManager.cancelDownload(trackId);
+  });
+
+  ipcMain.handle('bitchord-cloud-downloads:retry', (event, trackId: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string') return null;
+    return downloadManager.retryDownload(trackId);
+  });
+
+  ipcMain.handle('bitchord-cloud-downloads:delete', (event, trackId: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string') return false;
+    return downloadManager.deleteLocalCopy(trackId);
+  });
+
+  ipcMain.handle('bitchord-cloud-downloads:get-dir', (event) => {
+    return fromPage(event) ? downloadManager.getDownloadsDir() : '';
+  });
+
+  ipcMain.handle('bitchord-cloud-downloads:set-dir', (event, dir: unknown) => {
+    if (!fromPage(event) || typeof dir !== 'string') return null;
+    return downloadManager.setDownloadsDir(dir);
+  });
+
+  ipcMain.handle('bitchord-cloud-downloads:pick-dir', async (event) => {
+    if (!fromPage(event)) return null;
+    const win = getMainWindow();
+    const result = await dialog.showOpenDialog(win ?? undefined!, {
+      title: 'Select Downloads Folder',
+      defaultPath: downloadManager.getDownloadsDir(),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    return downloadManager.setDownloadsDir(result.filePaths[0]);
+  });
+
+  ipcMain.handle('bitchord-cloud-downloads:open-dir', (event) => {
+    return fromPage(event) ? downloadManager.openDownloadsFolder() : false;
+  });
+
+  // ---- Embedded Metadata / Tag Editing IPC -------------------------------------
+
+  ipcMain.handle('bitchord-metadata:read', (event, trackId: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string') return null;
+    return readTrackDetailedTags(db, trackId);
+  });
+
+  ipcMain.handle('bitchord-metadata:save', (event, trackId: unknown, edits: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string' || !edits || typeof edits !== 'object') {
+      throw new Error('Invalid tag save request');
+    }
+    return saveTrackTags(db, trackId, edits as Record<string, unknown>);
   });
 }

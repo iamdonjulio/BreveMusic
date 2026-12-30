@@ -1,43 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { resolveMotionLevelPlan, resolveMotionPlacement, type MotionLayout } from '@/data/apple/motion';
-import { useAppleSettings, useConnectionTier, type AppleMotion, type ConnectionTier, type MotionQuality } from '@/data/apple/motionArt';
+import { resolveMotionPlacement, type MotionLayout } from '@/data/apple/motion';
+import type { AppleMotion } from '@/data/apple/motionArt';
 
-const nativeHls = () => document.createElement('video').canPlayType('application/vnd.apple.mpegurl') !== '';
-const isDirectVideoUrl = (value: string) =>
-  value.startsWith('bitchord-thumb://') || /\.(?:mp4|m4v|mov|webm)(?:[?#]|$)/i.test(value);
-
-const capToElementSize = (quality: MotionQuality, tier: ConnectionTier) =>
-  quality === 'low' || (quality === 'auto' && tier === 'low');
-
-function applyQualityPlan(
-  hls: import('hls.js').default,
-  quality: MotionQuality,
-  tier: ConnectionTier,
-  fallbackOrderedIndex: { current: number },
-) {
-  hls.capLevelToPlayerSize = capToElementSize(quality, tier);
-  const plan = resolveMotionLevelPlan(hls.levels, quality, tier);
-  fallbackOrderedIndex.current = plan.ordered.length - 1;
-  hls.autoLevelCapping = plan.autoLevelCapping;
-  if (plan.startLevel >= 0) hls.startLevel = plan.startLevel;
-  if (plan.lockedLevel >= 0) {
-    hls.currentLevel = plan.lockedLevel;
-    hls.loadLevel = plan.lockedLevel;
-  } else {
-    hls.currentLevel = -1;
-    hls.loadLevel = -1;
-  }
-}
-
-/**
- * Apple Music's motion artwork over a static cover (CanvasArtworkPlayer on
- * the phone): a muted, looping HLS clip straight from Apple's CDN, which
- * allows any origin, played by hls.js (loaded the first time a clip is
- * shown), or by the browser itself where there's no MediaSource (iOS). It fades in once it's actually playing, so
- * the cover under it is all that shows until then, or if it never plays; the
- * second rendition is tried once when the first won't. [playing] false holds
- * it on its frame, as the music is paused; so does being scrolled out of view.
- */
 export function MotionArtwork({
   motion,
   className,
@@ -54,12 +18,6 @@ export function MotionArtwork({
   onNaturalAspect?: (aspect: number | null) => void;
 }) {
   const video = useRef<HTMLVideoElement>(null);
-  const hlsRef = useRef<import('hls.js').default | null>(null);
-  const quality = useAppleSettings((s) => s.motionQuality);
-  const tier = useConnectionTier();
-  const qualityRef = useRef({ quality, tier });
-  qualityRef.current = { quality, tier };
-  const fallbackRank = useRef(-1);
   const [url, setUrl] = useState(motion.url);
   const [ready, setReady] = useState(false);
   const [inView, setInView] = useState(true);
@@ -80,74 +38,9 @@ export function MotionArtwork({
     const retry = () => {
       if (motion.fallbackUrl && url !== motion.fallbackUrl) setUrl(motion.fallbackUrl);
     };
-    let destroyed = false;
-    let hls: import('hls.js').default | null = null;
-    if (isDirectVideoUrl(url)) {
-      el.src = url;
-      el.addEventListener('error', retry, { once: true });
-      if (playing && inView && visible) void el.play().catch(() => undefined);
-      return () => {
-        destroyed = true;
-        el.removeEventListener('error', retry);
-        if (el.getAttribute('src')) {
-          el.removeAttribute('src');
-          el.load();
-        }
-      };
-    }
-    // hls.js wherever MediaSource works; the browser's own HLS only where it doesn't (iOS Safari).
-    // Desktop Chromium now claims native HLS too, and its player failed on these clips.
-    void import('hls.js').then(({ default: Hls }) => {
-      if (destroyed) return;
-      if (!Hls.isSupported()) {
-        if (!nativeHls()) return;
-        el.src = url;
-        el.addEventListener('error', retry, { once: true });
-        return;
-      }
-      const { quality: q, tier: t } = qualityRef.current;
-      hls = new Hls({
-        capLevelToPlayerSize: capToElementSize(q, t),
-        maxBufferLength: 8,
-        maxMaxBufferLength: 12,
-        backBufferLength: 2,
-        enableWorker: true,
-        abrEwmaDefaultEstimate: q === 'high' || (q === 'auto' && t === 'high') ? 20_000_000 : 1_000_000,
-      });
-      hlsRef.current = hls;
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (!hls || destroyed) return;
-        applyQualityPlan(hls, qualityRef.current.quality, qualityRef.current.tier, fallbackRank);
-      });
-      hls.on(Hls.Events.ERROR, (_, data) => {
-        if (!hls || destroyed) return;
-        // In High mode, step down toward lower quality levels if the top rendition fails to load.
-        const isLevelError =
-          data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR ||
-          data.details === Hls.ErrorDetails.LEVEL_LOAD_TIMEOUT ||
-          data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR ||
-          data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT;
-        if (qualityRef.current.quality === 'high' && (isLevelError || data.fatal) && hls.levels.length > 1) {
-          const ordered = resolveMotionLevelPlan(hls.levels, 'high', qualityRef.current.tier).ordered;
-          const nextRank = fallbackRank.current - 1;
-          if (nextRank >= 0) {
-            fallbackRank.current = nextRank;
-            const nextLevel = ordered[nextRank]!;
-            hls.currentLevel = nextLevel;
-            hls.loadLevel = nextLevel;
-            hls.startLoad();
-            return;
-          }
-        }
-        if (data.fatal) retry();
-      });
-      hls.loadSource(url);
-      hls.attachMedia(el);
-    });
+    el.src = url;
+    el.addEventListener('error', retry, { once: true });
     return () => {
-      destroyed = true;
-      hlsRef.current = null;
-      hls?.destroy();
       el.removeEventListener('error', retry);
       if (el.getAttribute('src')) {
         el.removeAttribute('src');
@@ -155,12 +48,6 @@ export function MotionArtwork({
       }
     };
   }, [url, motion.fallbackUrl]);
-
-  useEffect(() => {
-    const hls = hlsRef.current;
-    if (!hls || !hls.levels.length) return;
-    applyQualityPlan(hls, quality, tier, fallbackRank);
-  }, [quality, tier]);
 
   useEffect(() => {
     const el = video.current;

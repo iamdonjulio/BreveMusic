@@ -228,29 +228,28 @@ export class YouTubeEngine {
       clearExclusiveFallbackReason();
 
       const local = await resolveLocalDownload(videoId);
-      const libraryTrack = !local ? await desktop?.library?.track(videoId).catch(() => null) : null;
+      const resolved = !local ? await desktop?.library?.resolveStream?.(videoId).catch(() => null) : null;
+      const libraryTrack = await desktop?.library?.track(videoId).catch(() => null);
+      const playableUrl = local?.url ?? resolved?.url ?? libraryTrack?.streamUrl ?? '';
+      const isLocalPlayback = Boolean(local || resolved?.isLocal);
+      const localFilePath =
+        local?.path ?? resolved?.localPath ?? (libraryTrack?.source === 'local' ? libraryTrack.sourcePath : null);
 
-      if (!local && !libraryTrack?.streamUrl) {
+      if (!playableUrl) {
         throw new Error('No audio source configured for this track yet.');
       }
 
       const wantExclusive = options.allowExclusive !== false && (await isExclusiveAudioRequested());
       if (wantExclusive) {
-        const res = local?.path
-          ? await startExclusiveForLocal(local.path, startSec, autoplay)
-          : libraryTrack?.source === 'local' && libraryTrack.sourcePath
+        const res = localFilePath
+          ? await startExclusiveForLocal(localFilePath, startSec, autoplay)
+          : playableUrl
             ? await desktop?.exclusiveAudio?.start({
-                path: libraryTrack.sourcePath,
+                url: playableUrl,
                 startSec,
                 paused: !autoplay,
               })
-            : libraryTrack?.streamUrl
-              ? await desktop?.exclusiveAudio?.start({
-                  url: libraryTrack.streamUrl,
-                  startSec,
-                  paused: !autoplay,
-                })
-              : null;
+            : null;
         if (res?.ok) {
           this.exclusiveActive = true;
           this.exclusivePaused = !autoplay;
@@ -274,14 +273,14 @@ export class YouTubeEngine {
               sampleRateHz: res.state?.outputSampleRateHz ?? libraryTrack?.sampleRate ?? null,
               bitDepth: res.state?.outputBitDepth ?? libraryTrack?.bitDepth ?? null,
               channels: 2,
-              mode: local ? 'local' : 'direct',
+              mode: isLocalPlayback ? 'local' : 'direct',
             },
             loudnessDb: null,
           };
         }
       }
 
-      this.audio.src = local ? local.url : libraryTrack!.streamUrl;
+      this.audio.src = playableUrl;
       if (startSec > 0) this.audio.currentTime = startSec;
       if (autoplay) await this.audio.play();
 

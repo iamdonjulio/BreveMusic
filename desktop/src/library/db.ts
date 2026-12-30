@@ -3,6 +3,9 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
+  DownloadListItem,
+  DownloadRecord,
+  DownloadStatus,
   SourceAlbum,
   SourceArtist,
   SourceConfigRecord,
@@ -204,6 +207,19 @@ export class LibraryDatabase {
         key TEXT PRIMARY KEY,
         value_json TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS downloads (
+        track_id TEXT PRIMARY KEY,
+        remote_source_id TEXT NOT NULL,
+        local_path TEXT NOT NULL,
+        status TEXT NOT NULL,
+        bytes_downloaded INTEGER NOT NULL DEFAULT 0,
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        downloaded_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_downloads_status ON downloads(status);
     `);
 
     const cols = this.db.prepare('PRAGMA table_info(tracks)').all() as unknown as Array<{ name: string }>;
@@ -680,5 +696,110 @@ export class LibraryDatabase {
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`,
       )
       .run(key, JSON.stringify(value));
+  }
+
+  upsertDownload(record: DownloadRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO downloads (
+           track_id, remote_source_id, local_path, status, bytes_downloaded, total_bytes, error, downloaded_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(track_id) DO UPDATE SET
+           remote_source_id = excluded.remote_source_id,
+           local_path = excluded.local_path,
+           status = excluded.status,
+           bytes_downloaded = excluded.bytes_downloaded,
+           total_bytes = excluded.total_bytes,
+           error = excluded.error,
+           downloaded_at = excluded.downloaded_at`,
+      )
+      .run(
+        record.trackId,
+        record.remoteSourceId,
+        record.localPath,
+        record.status,
+        record.bytesDownloaded,
+        record.totalBytes,
+        record.error,
+        record.downloadedAt,
+      );
+  }
+
+  getDownload(trackId: string): DownloadRecord | null {
+    const row = this.db.prepare('SELECT * FROM downloads WHERE track_id = ?').get(trackId) as
+      | {
+          track_id: string;
+          remote_source_id: SourceId;
+          local_path: string;
+          status: DownloadStatus;
+          bytes_downloaded: number;
+          total_bytes: number;
+          error: string | null;
+          downloaded_at: number | null;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      trackId: row.track_id,
+      remoteSourceId: row.remote_source_id,
+      localPath: row.local_path,
+      status: row.status,
+      bytesDownloaded: row.bytes_downloaded ?? 0,
+      totalBytes: row.total_bytes ?? 0,
+      error: row.error ?? null,
+      downloadedAt: row.downloaded_at ?? null,
+    };
+  }
+
+  listDownloads(): DownloadListItem[] {
+    const rows = this.db
+      .prepare(
+        `SELECT
+           d.track_id, d.remote_source_id, d.local_path, d.status,
+           d.bytes_downloaded, d.total_bytes, d.error, d.downloaded_at,
+           t.id as t_id, t.title, t.artist, t.album, t.album_artist,
+           t.track_number, t.disc_number, t.year, t.duration, t.format,
+           t.bitrate, t.sample_rate, t.bit_depth, t.artwork_path,
+           t.stream_url, t.source, t.source_path, t.size, t.modified_at
+         FROM downloads d
+         LEFT JOIN tracks t ON t.id = d.track_id
+         ORDER BY COALESCE(d.downloaded_at, 0) DESC, d.track_id ASC`,
+      )
+      .all() as unknown as Array<
+      Partial<TrackRow> & {
+        track_id: string;
+        remote_source_id: SourceId;
+        local_path: string;
+        status: DownloadStatus;
+        bytes_downloaded: number;
+        total_bytes: number;
+        error: string | null;
+        downloaded_at: number | null;
+        t_id: string | null;
+      }
+    >;
+
+    return rows.map((row) => ({
+      trackId: row.track_id,
+      remoteSourceId: row.remote_source_id,
+      localPath: row.local_path,
+      status: row.status,
+      bytesDownloaded: row.bytes_downloaded ?? 0,
+      totalBytes: row.total_bytes ?? 0,
+      error: row.error ?? null,
+      downloadedAt: row.downloaded_at ?? null,
+      track: row.t_id ? rowToTrack({ ...(row as TrackRow), id: row.t_id }) : null,
+    }));
+  }
+
+  deleteDownload(trackId: string): boolean {
+    const info = this.db.prepare('DELETE FROM downloads WHERE track_id = ?').run(trackId);
+    return Number(info.changes ?? 0) > 0;
+  }
+
+  getCompletedDownloadPath(trackId: string): string | null {
+    const rec = this.getDownload(trackId);
+    if (!rec || rec.status !== 'completed' || !rec.localPath) return null;
+    return existsSync(rec.localPath) ? rec.localPath : null;
   }
 }

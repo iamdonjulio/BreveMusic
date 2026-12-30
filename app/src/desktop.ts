@@ -1,5 +1,9 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import type {
+  DetailedTrackTags,
+  DownloadListItem,
+  DownloadRecord,
+  EditableTrackTags,
   ScanProgress,
   ScanResult,
   SourceAlbum,
@@ -296,7 +300,28 @@ interface DesktopApi {
     sourceConfigSet(record: SourceConfigRecord): Promise<boolean>;
     scan(sourceId: SourceId, options?: { force?: boolean }): Promise<ScanResult | null>;
     health(sourceId: SourceId): Promise<SourceHealth>;
+    resolveStream?(trackId: string): Promise<{ url: string; isLocal: boolean; localPath: string | null } | null>;
     onScanProgress(callback: (progress: ScanProgress) => void): () => void;
+  };
+  /** SQLite-backed cloud-to-local download queue & offline files (desktop/src/downloads/manager.ts). */
+  cloudDownloads?: {
+    list(): Promise<DownloadListItem[]>;
+    get(trackId: string): Promise<DownloadRecord | null>;
+    queueTrack(trackId: string): Promise<DownloadRecord | null>;
+    queueAlbum(albumId: string): Promise<DownloadRecord[]>;
+    cancel(trackId: string): Promise<boolean>;
+    retry(trackId: string): Promise<DownloadRecord | null>;
+    delete(trackId: string): Promise<boolean>;
+    getDir(): Promise<string>;
+    setDir(dir: string): Promise<string | null>;
+    pickDir(): Promise<string | null>;
+    openDir(): Promise<boolean>;
+    onChange(callback: (items: DownloadListItem[]) => void): () => void;
+  };
+  /** Lossless embedded tag reader/writer (desktop/src/metadata/writer.ts). */
+  metadata?: {
+    read(trackId: string): Promise<DetailedTrackTags | null>;
+    save(trackId: string, edits: EditableTrackTags): Promise<{ track: SourceTrack; tags: DetailedTrackTags }>;
   };
   /** Local folder library source (desktop/src/local/). */
   local?: {

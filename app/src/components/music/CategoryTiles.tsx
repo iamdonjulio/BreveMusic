@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { PrefetchLink } from '@/components/PrefetchLink';
-import { firstBrowseArtwork } from '@/data/music/mappers';
 import { browseQuery, useYouTubeReady } from '@/data/music/queries';
 import { sizedArtwork } from '@/lib/artwork';
-import type { Category, CategoryGroup } from '@/data/music/types';
+import type { BrowsePage, Category, CategoryGroup } from '@/data/music/types';
 import { browseHref } from './links';
+
+function firstBrowseArtwork(page: BrowsePage): { thumbnail: string; wide: boolean } | null {
+  for (const shelf of page.shelves) {
+    for (const item of shelf.items) {
+      if (item.thumbnail) return { thumbnail: item.thumbnail, wide: Boolean(item.wide) };
+    }
+  }
+  return null;
+}
 
 /**
  * True once the element is near the viewport. Tile artwork loads the way
