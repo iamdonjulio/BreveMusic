@@ -72,7 +72,7 @@ describe('SettingsPage colophon', () => {
     expect(footer!.textContent).toContain('Developer');
     expect(footer!.textContent).toContain('Discord');
     expect(footer!.textContent).toContain('Website');
-    expect(footer!.textContent).toContain('~YouTube Music & Listen Together Backend');
+    expect(footer!.textContent).toContain('Local-first lossless player · rclone HTTP & SQLite');
 
     const githubLink = Array.from(footer!.querySelectorAll('a')).find((a) => a.textContent === 'GitHub')!;
     act(() => githubLink.click());

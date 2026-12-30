@@ -294,7 +294,7 @@ interface DesktopApi {
     sources(): Promise<SourceConfigRecord[]>;
     sourceConfigGet(id: SourceId): Promise<SourceConfigRecord | null>;
     sourceConfigSet(record: SourceConfigRecord): Promise<boolean>;
-    scan(sourceId: SourceId): Promise<ScanResult | null>;
+    scan(sourceId: SourceId, options?: { force?: boolean }): Promise<ScanResult | null>;
     health(sourceId: SourceId): Promise<SourceHealth>;
     onScanProgress(callback: (progress: ScanProgress) => void): () => void;
   };

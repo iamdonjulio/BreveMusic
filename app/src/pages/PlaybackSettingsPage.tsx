@@ -1,4 +1,4 @@
-import { AudioLines, AudioWaveform, Gauge, ListMusic, MonitorSmartphone, RefreshCw, Speaker } from 'lucide-react';
+import { AudioLines, AudioWaveform, Gauge, ListMusic, RefreshCw, Speaker } from 'lucide-react';
 import { useEffect, useMemo } from 'react';
 import { PageHeader } from '@/components/PageHeader';
 import { Select } from '@/components/Select';
@@ -36,8 +36,7 @@ export default function PlaybackSettingsPage() {
   const automix = usePlayer((s) => s.automix);
   const automixBars = usePlayer((s) => s.automixBars);
   const showNerdStats = usePlayer((s) => s.showNerdStats);
-  const syncSong = usePlayer((s) => s.syncSong);
-  const { setAutoplay, setCrossfade, setAutomix, setAutomixBars, setShowNerdStats, setSyncSong } = usePlayer.getState();
+  const { setAutoplay, setCrossfade, setAutomix, setAutomixBars, setShowNerdStats } = usePlayer.getState();
   const automixWarning = useTurnOnAutomix();
 
   const settings = useDesktopSettings();
@@ -96,7 +95,7 @@ export default function PlaybackSettingsPage() {
     if (!deviceId && extCount === 0) {
       return 'Waiting for an external speaker or USB DAC (built-in speakers & Bluetooth stay on OS mixer)';
     }
-    return 'Standby — engages automatically on Lossless, Addon, or local audio tracks';
+    return 'Standby — engages automatically on lossless and local audio tracks';
   }, [caps, deviceId, devices.data, exclusiveOn, exclusiveState]);
 
   const mixerBypassed = isBitPerfectBypassActive({
@@ -122,7 +121,7 @@ export default function PlaybackSettingsPage() {
         <section className={settingsUi.group}>
           <Toggle
             label="AutoPlay"
-            detail="When the queue ends, keep playing similar music."
+            detail="When the queue ends, continue playing tracks from your library."
             icon={<ListMusic size={18} />}
             checked={autoplay}
             onChange={setAutoplay}
@@ -186,13 +185,6 @@ export default function PlaybackSettingsPage() {
             icon={<Gauge size={18} />}
             checked={showNerdStats}
             onChange={setShowNerdStats}
-          />
-          <Toggle
-            label="Sync Song"
-            detail="Sync your song across Desktop and Mobile Application logged in with same Account"
-            icon={<MonitorSmartphone size={18} />}
-            checked={syncSong}
-            onChange={setSyncSong}
           />
         </section>
         {automix && (

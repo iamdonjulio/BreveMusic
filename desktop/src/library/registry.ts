@@ -40,7 +40,11 @@ export class SourceRegistry {
     return provider.healthCheck();
   }
 
-  async scanSource(id: SourceId, onProgress?: (progress: ScanProgress) => void): Promise<ScanResult> {
+  async scanSource(
+    id: SourceId,
+    onProgress?: (progress: ScanProgress) => void,
+    options?: { force?: boolean },
+  ): Promise<ScanResult> {
     const provider = this.providers.get(id);
     if (!provider) {
       return {
@@ -53,7 +57,7 @@ export class SourceRegistry {
     }
 
     const started = Date.now();
-    const { tracks, result } = await provider.scan({ onProgress });
+    const { tracks, result } = await provider.scan({ onProgress, force: options?.force });
     if (tracks.length > 0 || result.errors.length === 0) {
       const { removedCount } = this.db.replaceSourceTracks(provider.id, tracks);
       const existing = this.db.getSourceConfig(provider.id);

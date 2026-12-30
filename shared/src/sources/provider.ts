@@ -3,6 +3,8 @@ import type { ScanProgress, ScanResult, SourceHealth, SourceId, SourceTrack } fr
 export interface SourceScanContext {
   onProgress?: (progress: ScanProgress) => void;
   signal?: AbortSignal;
+  /** When true, bypasses/flushes remote directory caches before scanning. */
+  force?: boolean;
 }
 
 /**

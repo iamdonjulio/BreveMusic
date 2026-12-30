@@ -151,7 +151,8 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     sources: () => ipcRenderer.invoke('bitchord-library:sources'),
     sourceConfigGet: (id: string) => ipcRenderer.invoke('bitchord-library:source-config-get', id),
     sourceConfigSet: (record: unknown) => ipcRenderer.invoke('bitchord-library:source-config-set', record),
-    scan: (sourceId: string) => ipcRenderer.invoke('bitchord-library:scan', sourceId),
+    scan: (sourceId: string, options?: { force?: boolean }) =>
+      ipcRenderer.invoke('bitchord-library:scan', sourceId, options),
     health: (sourceId: string) => ipcRenderer.invoke('bitchord-library:health', sourceId),
     onScanProgress: (callback: (progress: unknown) => void) => {
       const handler = (_event: unknown, value: unknown) => callback(value);

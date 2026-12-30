@@ -23,7 +23,7 @@ export class RcloneSourceProvider implements SourceProvider {
     const started = Date.now();
     const config = loadRcloneConfig(this.db);
     let status = this.processManager.getStatus();
-    if (status.state !== 'running' || !status.baseUrl) {
+    if (context?.force || status.state !== 'running' || !status.baseUrl) {
       status = await this.processManager.start(config);
     }
 

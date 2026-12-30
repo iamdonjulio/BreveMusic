@@ -1,5 +1,5 @@
 import { useState, type ComponentType, type ReactNode } from 'react';
-import { ChevronRight, Cloud, Download, Monitor, Palette, PlayCircle, Search, Video, X } from 'lucide-react';
+import { ChevronRight, Cloud, Download, Monitor, Palette, PlayCircle, Search, X } from 'lucide-react';
 import { config } from '@/config';
 import { desktop } from '@/desktop';
 import { PageHeader } from '@/components/PageHeader';
@@ -60,7 +60,7 @@ export default function SettingsPage() {
     sourcesMatch ||
     desktopMatch ||
     playbackMatch ||
-    ['Downloads', 'Content Preference', 'Appearance'].some((title) => match(title));
+    ['Downloads', 'Appearance'].some((title) => match(title));
   const anyMatch = generalMatch;
 
   return (
@@ -103,10 +103,7 @@ export default function SettingsPage() {
               <LinkRow to="/settings/downloads" icon={<Download size={20} />} title="Downloads" value="Offline playback" />
             )}
             {playbackMatch && (
-              <LinkRow to="/settings/playback" icon={<PlayCircle size={20} />} title="Playback" value="Autoplay, crossfade, Automix" />
-            )}
-            {match('Content Preference') && (
-              <LinkRow to="/settings/content" icon={<Video size={20} />} title="Content Preference" value="Music-only playback" />
+              <LinkRow to="/settings/playback" icon={<PlayCircle size={20} />} title="Playback" value="AutoPlay, crossfade, Automix" />
             )}
             {match('Appearance') && (
               <LinkRow to="/settings/appearance" icon={<Palette size={20} />} title="Appearance" value="Theme and artwork" />
@@ -154,7 +151,7 @@ export default function SettingsPage() {
                 </a>
               ))}
             </p>
-            <p>~YouTube Music &amp; Listen Together Backend</p>
+            <p>Local-first lossless player · rclone HTTP &amp; SQLite</p>
           </footer>
         )}
       </div>

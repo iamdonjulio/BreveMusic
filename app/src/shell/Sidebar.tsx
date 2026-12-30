@@ -1,6 +1,5 @@
 import { ArrowUpRight, CircleArrowDown, ListMusic, Settings } from 'lucide-react';
 import type { CSSProperties, MouseEvent } from 'react';
-import { MdOutlineExtension } from 'react-icons/md';
 import { useLocation, useNavigate } from 'react-router';
 import { PrefetchLink, PrefetchNavLink } from '@/components/PrefetchLink';
 import { LogoMark } from '@/components/icons/LogoMark';
@@ -10,8 +9,6 @@ import {
   ArtistsIcon,
   DownloadsNavIcon,
   HomeIcon,
-  MadeForYouIcon,
-  NewIcon,
   RecentlyAddedIcon,
   SearchIcon,
   SongsIcon,
@@ -44,22 +41,20 @@ interface NavItem {
 const PRIMARY: NavItem[] = [
   { to: '/search', label: 'Search', Icon: SearchIcon },
   { to: '/home', label: 'Home', Icon: HomeIcon },
-  { to: '/new', label: 'New', Icon: NewIcon },
 ];
 
-const LIBRARY_ICONS: Record<Exclude<LibrarySection, 'playlists'>, NavItem['Icon']> = {
+const LIBRARY_ICONS: Partial<Record<Exclude<LibrarySection, 'playlists'>, NavItem['Icon']>> = {
   recent: RecentlyAddedIcon,
   artists: ArtistsIcon,
   albums: AlbumsIcon,
   songs: SongsIcon,
-  'made-for-you': MadeForYouIcon,
 };
 
 const LIBRARY: NavItem[] = [
   ...(Object.keys(LIBRARY_ICONS) as (keyof typeof LIBRARY_ICONS)[]).map((section) => ({
     to: `/library/${section}`,
     label: LIBRARY_SECTIONS[section].title,
-    Icon: LIBRARY_ICONS[section],
+    Icon: LIBRARY_ICONS[section]!,
   })),
   { to: '/downloads', label: 'Downloads', Icon: DownloadsNavIcon },
 ];

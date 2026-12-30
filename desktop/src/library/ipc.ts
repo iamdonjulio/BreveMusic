@@ -147,14 +147,19 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     return true;
   });
 
-  ipcMain.handle('bitchord-library:scan', async (event, sourceId: unknown) => {
+  ipcMain.handle('bitchord-library:scan', async (event, sourceId: unknown, options?: unknown) => {
     if (!fromPage(event) || (sourceId !== 'rclone' && sourceId !== 'jellyfin')) return null;
-    return registry.scanSource(sourceId as SourceId, (progress) => {
-      const win = getMainWindow();
-      if (win && !win.isDestroyed()) {
-        win.webContents.send('bitchord-library:scan-progress', progress);
-      }
-    });
+    const force = Boolean(options && typeof options === 'object' && (options as { force?: unknown }).force === true);
+    return registry.scanSource(
+      sourceId as SourceId,
+      (progress) => {
+        const win = getMainWindow();
+        if (win && !win.isDestroyed()) {
+          win.webContents.send('bitchord-library:scan-progress', progress);
+        }
+      },
+      { force },
+    );
   });
 
   ipcMain.handle('bitchord-library:health', async (event, sourceId: unknown) => {

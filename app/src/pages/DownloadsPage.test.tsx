@@ -153,7 +153,7 @@ afterEach(() => {
 });
 
 describe('Sidebar Downloads placement', () => {
-  it('places Downloads right below Made for You inside Library', () => {
+  it('places Downloads right below Songs inside Library', () => {
     act(() => {
       root.render(
         <QueryClientProvider client={queryClient}>
@@ -168,10 +168,10 @@ describe('Sidebar Downloads placement', () => {
       text: a.textContent?.trim(),
       href: a.getAttribute('href'),
     }));
-    const madeIdx = links.findIndex((l) => l.text === 'Made for You');
+    const songsIdx = links.findIndex((l) => l.text === 'Songs');
     const dlIdx = links.findIndex((l) => l.text === 'Downloads');
-    expect(madeIdx).toBeGreaterThan(-1);
-    expect(dlIdx).toBe(madeIdx + 1);
+    expect(songsIdx).toBeGreaterThan(-1);
+    expect(dlIdx).toBe(songsIdx + 1);
     expect(links[dlIdx]!.href).toBe('/downloads');
 
     // Downloads stays reachable under Library even when signed out.

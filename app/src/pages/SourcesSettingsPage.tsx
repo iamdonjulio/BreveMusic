@@ -1,5 +1,5 @@
 import type { ScanProgress, ScanResult } from '@bitchord/shared/sources';
-import { Cloud, FolderOpen, HardDrive, Play, RefreshCw, Server, Square } from 'lucide-react';
+import { Cloud, FolderOpen, HardDrive, Play, RefreshCw, RotateCcw, Server, Square } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { PageHeader } from '@/components/PageHeader';
 import { desktop } from '@/desktop';
@@ -119,14 +119,14 @@ export default function SourcesSettingsPage() {
     else setConfigPath(picked);
   };
 
-  const handleScan = async () => {
+  const handleScan = async (force = false) => {
     if (!desktop?.library || scanning) return;
     setScanning(true);
     setProgress(null);
     setLastResult(null);
     try {
       await saveConfig(true);
-      const res = await desktop.library.scan('rclone');
+      const res = await desktop.library.scan('rclone', { force });
       if (res) setLastResult(res);
       await queryClient.invalidateQueries({ queryKey: ['music'] });
     } finally {
@@ -179,56 +179,58 @@ export default function SourcesSettingsPage() {
             </span>
           </div>
 
-          <div className={`${settingsUi.row} gap-3`}>
-            <label htmlFor="rclone-exe" className={settingsUi.rowLabel}>
-              <div className={settingsUi.rowText}>
-                <span>rclone.exe Path</span>
-                <span className={settingsUi.rowDetail}>Leave blank to auto-detect from system PATH</span>
-              </div>
+          <div className={`${settingsUi.row} flex-col items-stretch gap-2`}>
+            <label htmlFor="rclone-exe" className={settingsUi.rowText}>
+              <span>rclone.exe Path</span>
+              <span className={settingsUi.rowDetail}>Leave blank to auto-detect from system PATH</span>
             </label>
-            <input
-              id="rclone-exe"
-              className={settingsUi.inputWide}
-              placeholder="Auto-detect from PATH"
-              value={rclonePath}
-              onChange={(e) => setRclonePath(e.currentTarget.value)}
-            />
-            <button
-              type="button"
-              className={settingsUi.secondaryButton}
-              onClick={() => void handleBrowse('exe')}
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <FolderOpen size={14} />
-                Browse
-              </span>
-            </button>
+            <div className="flex items-center gap-2">
+              <input
+                id="rclone-exe"
+                className={settingsUi.inputWide}
+                placeholder="Auto-detect from PATH"
+                title={rclonePath || 'Auto-detect from PATH'}
+                value={rclonePath}
+                onChange={(e) => setRclonePath(e.currentTarget.value)}
+              />
+              <button
+                type="button"
+                className={settingsUi.secondaryButton}
+                onClick={() => void handleBrowse('exe')}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <FolderOpen size={14} />
+                  Browse
+                </span>
+              </button>
+            </div>
           </div>
 
-          <div className={`${settingsUi.row} gap-3`}>
-            <label htmlFor="rclone-conf" className={settingsUi.rowLabel}>
-              <div className={settingsUi.rowText}>
-                <span>rclone.conf Path</span>
-                <span className={settingsUi.rowDetail}>Defaults to %APPDATA%\rclone\rclone.conf</span>
-              </div>
+          <div className={`${settingsUi.row} flex-col items-stretch gap-2`}>
+            <label htmlFor="rclone-conf" className={settingsUi.rowText}>
+              <span>rclone.conf Path</span>
+              <span className={settingsUi.rowDetail}>Defaults to %APPDATA%\rclone\rclone.conf</span>
             </label>
-            <input
-              id="rclone-conf"
-              className={settingsUi.inputWide}
-              placeholder="%APPDATA%\rclone\rclone.conf"
-              value={configPath}
-              onChange={(e) => setConfigPath(e.currentTarget.value)}
-            />
-            <button
-              type="button"
-              className={settingsUi.secondaryButton}
-              onClick={() => void handleBrowse('conf')}
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <FolderOpen size={14} />
-                Browse
-              </span>
-            </button>
+            <div className="flex items-center gap-2">
+              <input
+                id="rclone-conf"
+                className={settingsUi.inputWide}
+                placeholder="%APPDATA%\rclone\rclone.conf"
+                title={configPath || '%APPDATA%\\rclone\\rclone.conf'}
+                value={configPath}
+                onChange={(e) => setConfigPath(e.currentTarget.value)}
+              />
+              <button
+                type="button"
+                className={settingsUi.secondaryButton}
+                onClick={() => void handleBrowse('conf')}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <FolderOpen size={14} />
+                  Browse
+                </span>
+              </button>
+            </div>
           </div>
 
           <label className={settingsUi.controlRow}>
@@ -239,6 +241,7 @@ export default function SourcesSettingsPage() {
             <input
               className={settingsUi.input}
               placeholder="DonVault:Mujik"
+              title={remote}
               value={remote}
               onChange={(e) => setRemote(e.currentTarget.value)}
             />
@@ -258,20 +261,20 @@ export default function SourcesSettingsPage() {
             />
           </label>
 
-          <div className={`${settingsUi.row} gap-3`}>
-            <div className={settingsUi.rowText}>
-              <span>Library Indexer</span>
-              <span className={settingsUi.rowDetail}>
-                {scanning && progress
-                  ? progress.phase === 'listing'
-                    ? 'Listing remote directories…'
-                    : `Indexing ${progress.scanned}/${progress.total}${progress.currentPath ? ` · ${progress.currentPath}` : ''}`
-                  : lastResult
-                    ? `Indexed ${lastResult.indexedCount} tracks in ${(lastResult.durationMs / 1000).toFixed(1)}s${lastResult.errors.length ? ` (${lastResult.errors.length} warnings)` : ''}`
-                    : 'Manual scan only (HTTP Range header indexing)'}
-              </span>
-            </div>
-            <div className="flex flex-none items-center gap-2">
+          <div className={`${settingsUi.row} flex-col items-stretch gap-3`}>
+            <div className="flex items-center justify-between gap-3">
+              <div className={settingsUi.rowText}>
+                <span>Library Indexer</span>
+                <span className={settingsUi.rowDetail}>
+                  {scanning && progress
+                    ? progress.phase === 'listing'
+                      ? 'Listing remote directories…'
+                      : `Indexing ${progress.scanned}/${progress.total}${progress.currentPath ? ` · ${progress.currentPath}` : ''}`
+                    : lastResult
+                      ? `Indexed ${lastResult.indexedCount} tracks in ${(lastResult.durationMs / 1000).toFixed(1)}s${lastResult.errors.length ? ` (${lastResult.errors.length} warnings)` : ''}`
+                      : 'Manual scan only (HTTP Range header indexing)'}
+                </span>
+              </div>
               <button
                 type="button"
                 className={settingsUi.secondaryButton}
@@ -280,11 +283,25 @@ export default function SourcesSettingsPage() {
               >
                 Save
               </button>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                className={settingsUi.secondaryButton}
+                disabled={scanning || saving}
+                title="Restart rclone to flush directory cache and rescan all files"
+                onClick={() => void handleScan(true)}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <RotateCcw size={14} />
+                  Force Rescan
+                </span>
+              </button>
               <button
                 type="button"
                 className={settingsUi.primaryButton}
                 disabled={scanning || saving}
-                onClick={() => void handleScan()}
+                onClick={() => void handleScan(false)}
               >
                 <span className="inline-flex items-center gap-1.5">
                   <RefreshCw size={14} className={scanning ? 'animate-spin' : ''} />
