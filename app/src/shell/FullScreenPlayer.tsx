@@ -961,23 +961,27 @@ export function FullScreenPlayer() {
                 </PageLink>
                 {track?.explicit && <ExplicitBadge size={14} />}
               </div>
-              <span className="truncate type-title-3 text-secondary">
-                {artist && <Credits videoId={videoId} line={artist} artists={track?.artists ?? []} className={pageLink} />}
+              <div className="flex min-w-0 items-center type-title-3 text-secondary">
+                {artist && (
+                  <span className="min-w-0 shrink-0 max-w-[55%] truncate">
+                    <Credits videoId={videoId} line={artist} artists={track?.artists ?? []} className={pageLink} />
+                  </span>
+                )}
                 {artist && album?.name && (
-                  <span aria-hidden="true" className="mx-1 inline-block align-[-0.06em] text-[1.45em] font-semibold leading-none">
+                  <span aria-hidden="true" className="mx-1 shrink-0 text-[1.2em] font-semibold leading-none">
                     ·
                   </span>
                 )}
                 {album?.name && (
                   <PageLink
-                    className={pageLink}
+                    className={`min-w-0 truncate ${pageLink}`}
                     href={albumHref(album.id ?? null)}
                     resolve={() => albumPageFor(videoId, album, [title, artist].filter(Boolean).join(' '))}
                   >
                     {album.name}
                   </PageLink>
                 )}
-              </span>
+              </div>
               <NerdStats />
             </div>
             <FavoriteButton

@@ -298,10 +298,10 @@ export async function parseAudioTrackWithRange(
     }
   }
   const bitrate =
-    format?.bitrate && Number.isFinite(format.bitrate)
-      ? Math.round(format.bitrate / 1000)
-      : chunk.totalSize && duration > 0
-        ? Math.round((chunk.totalSize * 8) / duration / 1000)
+    chunk.totalSize && duration > 0
+      ? Math.round((chunk.totalSize * 8) / duration / 1000)
+      : format?.bitrate && Number.isFinite(format.bitrate)
+        ? Math.round(format.bitrate / 1000)
         : null;
 
   let artworkPath: string | null = null;

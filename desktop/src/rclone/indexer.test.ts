@@ -123,5 +123,8 @@ describe('rclone directory crawler & fallback tag parser', () => {
       source: 'rclone',
     });
     expect(tracks[0]!.duration).toBeGreaterThan(2.9);
+    // 96 kHz * 2 ch * 24-bit = 4608 kbps
+    expect(tracks[0]!.bitrate).toBeGreaterThan(4500);
+    expect(tracks[0]!.bitrate).toBeLessThan(4700);
   });
 });

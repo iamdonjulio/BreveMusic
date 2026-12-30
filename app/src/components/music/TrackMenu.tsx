@@ -1,6 +1,5 @@
-import { useQuery } from '@tanstack/react-query';
-import { AlertCircle, ChevronLeft, ChevronRight, Minus, MoreHorizontal, Plus } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Minus, MoreHorizontal, Plus } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
   AddToPlaylistIcon,
@@ -8,25 +7,17 @@ import {
   ArtistIcon,
   AutomixIcon,
   CopyLogIcon,
-  DislikeFilledIcon,
-  DislikeIcon,
-  DownloadIcon,
   DownloadedIcon,
-  DownloadProgressRing,
   HistoryIcon,
   InfoIcon,
   LikeFilledIcon,
   LikeIcon,
-  MusicNoteIcon,
   PlayLastIcon,
   PlayNextIcon,
-  RadioIcon,
   RemoveFromPlaylistIcon,
   ShareIcon,
   SleepTimerIcon,
   SlidersIcon,
-  UpgradeIcon,
-  VideoIcon,
 } from '@/components/icons/MenuIcons';
 import {
   Menu,
@@ -43,21 +34,12 @@ import {
   usePlaylistOptions,
   useRemoveFromHistory,
   useRemoveFromPlaylist,
-  useSetDisliked,
   useSetLiked,
   useSignedIn,
 } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
-import { config } from '@/config';
 import { getDesktopLogHeading } from '@/desktop';
-import {
-  cancelDownload,
-  clearDownloadFailure,
-  downloadTrack,
-  removeDownloadedTrack,
-  useDownloads,
-  verifyDownloadedTrack,
-} from '@/playback/download';
+import { removeDownloadedTrack, useDownloads } from '@/playback/download';
 import type { QueueSource } from '@/playback/queue/timeline';
 import {
   formatLyricsOffset,
@@ -81,23 +63,18 @@ import {
   useSleepTimer,
 } from '@/playback/sleepTimer';
 import { useTrackLog } from '@/playback/trackLog';
-import { useVersionSwitch, versionsOf } from '@/playback/versionSwitch';
-import { PillLoader } from '@/components/PillLoader';
 import { artistCredits, artistOpenTarget } from '@/lib/artistCredits';
 import { ArtistChoices } from './ArtistChoices';
 import { describeStream } from '@/shell/NerdStats';
 import { albumPageFor, artistPageFor } from '@/shell/nowPlayingLinks';
 import { openSongInfo } from '@/shell/SongInfoDialog';
-import { convertVersion, revertToOriginal, upgradeQuality, usePlayer } from '@/state/player';
+import { usePlayer } from '@/state/player';
 import { copyText, toast } from '@/state/toast';
 import { useUi } from '@/state/ui';
 
 export type TrackMenuVariant = 'outside' | 'now-playing';
 
 const isAddonKey = (videoId: string) => videoId.startsWith('src:');
-
-/** The link YouTube Music's own Share gives. */
-const shareUrl = (videoId: string) => `https://music.youtube.com/watch?v=${videoId}`;
 
 export function PlaylistChoices({
   videoId,
@@ -368,14 +345,14 @@ function LyricsOffsetChoices({ onBack }: { onBack: () => void }) {
   );
 }
 
-function QuickActionsGroup({ track, signedIn, nowPlaying }: { track: Track; signedIn: boolean; nowPlaying: boolean }) {
+function QuickActionsGroup({ track, signedIn }: { track: Track; signedIn: boolean }) {
   const ownSong = !isAddonKey(track.videoId);
   const status = useLikeStatus(signedIn && ownSong ? track.videoId : null);
   const setLiked = useSetLiked();
-  const setDisliked = useSetDisliked();
   const liked = status.data === 'LIKE';
-  const disliked = status.data === 'DISLIKE';
   const rated = signedIn && ownSong;
+  const artistNames = track.artists.map((a) => a.name).filter(Boolean).join(', ');
+  const shareText = artistNames ? `${artistNames} — ${track.title}` : track.title;
 
   return (
     <MenuQuickActions>
@@ -393,116 +370,12 @@ function QuickActionsGroup({ track, signedIn, nowPlaying }: { track: Track; sign
           }
         />
       )}
-      {rated && (
-        <MenuQuickAction
-          icon={disliked ? <DislikeFilledIcon size={20} /> : <DislikeIcon size={20} />}
-          label={disliked ? 'Disliked' : 'Dislike'}
-          active={disliked}
-          disabled={status.isPending || setDisliked.isPending}
-          onSelect={() => {
-            setDisliked.mutate(
-              { videoId: track.videoId, disliked: !disliked },
-              { onError: () => toast('Couldn’t update your rating') },
-            );
-            // The phone's rule: disliking the song that's playing moves on from it.
-            if (!disliked && nowPlaying && usePlayer.getState().nowPlaying?.videoId === track.videoId) {
-              usePlayer.getState().next();
-            }
-          }}
-        />
-      )}
       <MenuQuickAction
         icon={<ShareIcon size={20} />}
         label="Share"
-        disabled={!ownSong}
-        onSelect={() => void copyText(shareUrl(track.videoId), 'Link copied')}
+        onSelect={() => void copyText(shareText, 'Copied track info')}
       />
     </MenuQuickActions>
-  );
-}
-
-/**
- * The playing song's own rows: which copy ("Revert to Original" over an
- * addon's, "Upgrade Quality" over YouTube's) and which cut ("Convert to Audio"
- * / "Convert to Video").
- */
-function NowPlayingItems({ track, onClose }: { track: Track; onClose: () => void }) {
-  const stream = usePlayer((s) => (s.nowPlaying?.videoId === track.videoId ? s.nowPlaying.stream : null));
-  const current = usePlayer((s) => s.nowPlaying?.videoId === track.videoId);
-  const addonsOn = false;
-  const upgrading = false;
-  const noBetter = false;
-  const inParty = false;
-  const ownSong = true;
-  const versions = useQuery({
-    queryKey: ['versions', track.videoId],
-    queryFn: () => versionsOf(track),
-    enabled: current && ownSong && !inParty,
-    staleTime: Infinity,
-    retry: false,
-  });
-  const switching = useVersionSwitch((s) => s.switching === track.videoId);
-  const missing = useVersionSwitch((s) => s.missing.includes(track.videoId));
-  if (!current || !ownSong) return null;
-
-  const isVideo = versions.data?.isVideo ?? track.video ?? !track.album;
-  const onAddon = stream?.mode === 'addon';
-  const copyRow = config.desktop && (addonsOn || onAddon);
-  const versionRow = !inParty;
-  if (!copyRow && !versionRow) return null;
-
-  const upgrade = async () => {
-    onClose();
-    toast('Looking for a better copy…');
-    const upgraded = await upgradeQuality();
-    if (upgraded === true) toast('Upgraded to the addon’s copy');
-    else if (upgraded === false) toast('No better copy found');
-    else toast('Nothing to upgrade right now');
-  };
-
-  return (
-    <>
-      <MenuSeparator />
-      {copyRow &&
-        (onAddon ? (
-          <MenuItem
-            icon={<UpgradeIcon size={17} />}
-            description={stream?.client ? `Playing from ${stream.client}` : null}
-            onSelect={() => {
-              onClose();
-              toast(revertToOriginal() ? 'Back to YouTube’s original' : 'Couldn’t revert right now');
-            }}
-          >
-            Revert to Original
-          </MenuItem>
-        ) : (
-          <MenuItem
-            icon={<UpgradeIcon size={17} />}
-            description={isVideo ? 'Music videos play from YouTube' : stream ? null : 'Waiting for the stream…'}
-            disabled={upgrading || noBetter || isVideo || !stream}
-            onSelect={() => void upgrade()}
-          >
-            {upgrading ? 'Upgrading Quality…' : noBetter ? 'No Better Copy Found' : 'Upgrade Quality'}
-          </MenuItem>
-        ))}
-      {versionRow && (
-        <MenuItem
-          icon={switching ? <PillLoader size={17} /> : isVideo ? <MusicNoteIcon size={17} /> : <VideoIcon size={17} />}
-          disabled={versions.isPending || switching || missing}
-          onSelect={() => (onClose(), void convertVersion())}
-        >
-          {switching
-            ? 'Converting…'
-            : missing
-              ? isVideo
-                ? 'No Audio Version'
-                : 'No Video Version'
-              : isVideo
-                ? 'Convert to Audio'
-                : 'Convert to Video'}
-        </MenuItem>
-      )}
-    </>
   );
 }
 
@@ -534,83 +407,23 @@ function copyLog(track: Track) {
   void copyText(text, `Copied ${lineCount} log line${lineCount === 1 ? '' : 's'}`);
 }
 
-/** Android-parity Download row: stays open to show live progress ring + %, flips to Downloaded, then auto-collapses. */
-function DownloadMenuRow({ track, onClose }: { track: Track; onClose: () => void }) {
-  const downloading = useDownloads((s) => s.active[track.videoId]);
+function DownloadedRemoveRow({ track, onClose }: { track: Track; onClose: () => void }) {
   const downloadedPath = useDownloads((s) => s.downloaded[track.videoId]);
-  const failure = useDownloads((s) => s.failed[track.videoId]);
-  const wasDownloading = useRef(false);
-
-  useEffect(() => {
-    void verifyDownloadedTrack(track.videoId);
-    return () => clearDownloadFailure(track.videoId);
-  }, [track.videoId]);
-
-  useEffect(() => {
-    if (downloading !== undefined) {
-      wasDownloading.current = true;
-      return;
-    }
-    if (wasDownloading.current && downloadedPath && !failure) {
-      wasDownloading.current = false;
-      const timer = setTimeout(onClose, 850);
-      return () => clearTimeout(timer);
-    }
-    wasDownloading.current = false;
-  }, [downloading, downloadedPath, failure, onClose]);
-
-  if (downloading !== undefined) {
-    const pct = downloading > 0 ? `${Math.round(downloading * 100)}%` : undefined;
-    return (
-      <MenuItem
-        icon={
-          <span className="text-primary">
-            <DownloadProgressRing fraction={downloading} size={17} />
-          </span>
-        }
-        trailing={pct ? <span className="type-caption-1 font-semibold text-primary tabular-nums">{pct}</span> : undefined}
-        onSelect={() => cancelDownload(track.videoId)}
-      >
-        Downloading
-      </MenuItem>
-    );
-  }
-
-  if (failure) {
-    return (
-      <MenuItem
-        icon={<AlertCircle size={17} className="text-red" />}
-        trailing={<span className="type-caption-1 font-semibold text-red">Retry</span>}
-        description={failure}
-        onSelect={() => void downloadTrack(track)}
-      >
-        Download failed
-      </MenuItem>
-    );
-  }
-
-  if (downloadedPath) {
-    return (
-      <MenuItem
-        icon={
-          <span className="text-primary">
-            <DownloadedIcon size={17} />
-          </span>
-        }
-        trailing={<span className="type-caption-1 font-medium text-primary">Remove</span>}
-        onSelect={() => {
-          onClose();
-          void removeDownloadedTrack(track.videoId);
-        }}
-      >
-        Downloaded
-      </MenuItem>
-    );
-  }
-
+  if (!downloadedPath) return null;
   return (
-    <MenuItem icon={<DownloadIcon size={17} />} onSelect={() => void downloadTrack(track)}>
-      Download
+    <MenuItem
+      icon={
+        <span className="text-primary">
+          <DownloadedIcon size={17} />
+        </span>
+      }
+      trailing={<span className="type-caption-1 font-medium text-primary">Remove</span>}
+      onSelect={() => {
+        onClose();
+        void removeDownloadedTrack(track.videoId);
+      }}
+    >
+      Downloaded
     </MenuItem>
   );
 }
@@ -668,7 +481,7 @@ function TrackMenuItems({
     );
   }
 
-  const { playNext, addToQueue, startRadio } = usePlayer.getState();
+  const { playNext, addToQueue } = usePlayer.getState();
   const nowPlaying = variant === 'now-playing';
   const isAddonTrack = isAddonKey(track.videoId);
   const removal = !nowPlaying && signedIn && !isAddonTrack ? (track.removal ?? null) : null;
@@ -684,9 +497,7 @@ function TrackMenuItems({
 
   return (
     <>
-      <QuickActionsGroup track={track} signedIn={signedIn} nowPlaying={nowPlaying} />
-
-      {nowPlaying && <NowPlayingItems track={track} onClose={onClose} />}
+      <QuickActionsGroup track={track} signedIn={signedIn} />
 
       {showPlaylistGroup && (
         <>
@@ -721,24 +532,13 @@ function TrackMenuItems({
       )}
 
       <MenuSeparator />
-      {!isAddonTrack && (
-        <MenuItem
-          icon={<RadioIcon size={17} />}
-          onSelect={() => {
-            onClose();
-            startRadio(track).catch(() => toast('Couldn’t start a radio for this song'));
-          }}
-        >
-          Start radio
-        </MenuItem>
-      )}
       <MenuItem icon={<PlayNextIcon size={17} />} onSelect={() => (onClose(), playNext([track]), toast('Playing next'))}>
         Play next
       </MenuItem>
       <MenuItem icon={<PlayLastIcon size={17} />} onSelect={() => (onClose(), addToQueue([track]), toast('Added to queue'))}>
         Add to queue
       </MenuItem>
-      <DownloadMenuRow track={track} onClose={onClose} />
+      <DownloadedRemoveRow track={track} onClose={onClose} />
       {historyToken && (
         <MenuItem
           icon={<HistoryIcon size={17} />}
