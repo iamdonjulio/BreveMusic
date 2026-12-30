@@ -1,15 +1,15 @@
-import markSvg from '@/assets/logo-mark.svg?raw';
+import logoMarkUrl from '@/assets/logo-mark.png';
 
-// Breve's geometric mark (‖○‖), recoloured to currentColor so it follows the text colour it sits in.
-const markup = markSvg.replace(/width="\d+" height="\d+"/, 'width="100%" height="100%"');
-
+// Breve Music's flat white "b" + acid-lime dot mark from the brand board.
 export function LogoMark({ size = 24, className }: { size?: number; className?: string }) {
   return (
-    <span
+    <img
+      src={logoMarkUrl}
+      alt=""
       aria-hidden="true"
+      draggable={false}
       className={className}
-      style={{ display: 'inline-flex', width: size, height: (size * 20) / 32 }}
-      dangerouslySetInnerHTML={{ __html: markup }}
+      style={{ width: size, height: size, objectFit: 'contain', display: 'inline-block' }}
     />
   );
 }

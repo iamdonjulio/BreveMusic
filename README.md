@@ -2,7 +2,7 @@
 
 <br/>
 
-# Breve Music
+<img src="assets/breve-banner.png" alt="Breve Music" width="520" />
 
 ### Local-First Lossless Desktop Audio Player
 

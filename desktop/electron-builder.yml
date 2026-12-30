@@ -13,6 +13,7 @@ files:
   - out/**
   - renderer/**
   - build/icon.png
+  - build/icon.ico
   - build/tray*.png
   - package.json
 asar: true
@@ -22,6 +23,7 @@ npmRebuild: false
 artifactName: Breve-Music-${version}-${os}-${arch}.${ext}
 
 win:
+  icon: build/icon.ico
   target:
     - target: nsis
       arch: [x64]
