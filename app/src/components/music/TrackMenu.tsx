@@ -15,7 +15,6 @@ import {
   PlayLastIcon,
   PlayNextIcon,
   RemoveFromPlaylistIcon,
-  ShareIcon,
   SleepTimerIcon,
   SlidersIcon,
 } from '@/components/icons/MenuIcons';
@@ -351,29 +350,21 @@ function QuickActionsGroup({ track, signedIn }: { track: Track; signedIn: boolea
   const setLiked = useSetLiked();
   const liked = status.data === 'LIKE';
   const rated = signedIn && ownSong;
-  const artistNames = track.artists.map((a) => a.name).filter(Boolean).join(', ');
-  const shareText = artistNames ? `${artistNames} — ${track.title}` : track.title;
+  if (!rated) return null;
 
   return (
     <MenuQuickActions>
-      {rated && (
-        <MenuQuickAction
-          icon={liked ? <LikeFilledIcon size={20} /> : <LikeIcon size={20} />}
-          label={liked ? 'Liked' : 'Like'}
-          active={liked}
-          disabled={status.isPending || setLiked.isPending}
-          onSelect={() =>
-            setLiked.mutate(
-              { videoId: track.videoId, liked: !liked },
-              { onError: () => toast('Couldn’t update your likes') },
-            )
-          }
-        />
-      )}
       <MenuQuickAction
-        icon={<ShareIcon size={20} />}
-        label="Share"
-        onSelect={() => void copyText(shareText, 'Copied track info')}
+        icon={liked ? <LikeFilledIcon size={20} /> : <LikeIcon size={20} />}
+        label={liked ? 'Liked' : 'Like'}
+        active={liked}
+        disabled={status.isPending || setLiked.isPending}
+        onSelect={() =>
+          setLiked.mutate(
+            { videoId: track.videoId, liked: !liked },
+            { onError: () => toast('Couldn’t update your likes') },
+          )
+        }
       />
     </MenuQuickActions>
   );
@@ -490,6 +481,7 @@ function TrackMenuItems({
       ? track.historyToken!
       : null;
   const showPlaylistGroup = (signedIn && !isAddonTrack) || !!removal;
+  const rated = signedIn && !isAddonTrack;
   const artistNames = artistTarget?.artists.map((a) => a.name).join(', ') ?? '';
   const showAlbum = !isAddonTrack && Boolean(track.album?.id || track.album?.name || nowPlaying);
   const showArtist = !isAddonTrack && artistTarget !== null;
@@ -531,7 +523,7 @@ function TrackMenuItems({
         </>
       )}
 
-      <MenuSeparator />
+      {(rated || showPlaylistGroup) && <MenuSeparator />}
       <MenuItem icon={<PlayNextIcon size={17} />} onSelect={() => (onClose(), playNext([track]), toast('Playing next'))}>
         Play next
       </MenuItem>
