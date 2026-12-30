@@ -1,10 +1,16 @@
-import { jellyfinSourceStub, type ScanProgress, type ScanResult, type SourceHealth, type SourceId, type SourceProvider } from '@bitchord/shared/sources';
+import { jellyfinSourceStub, type ScanProgress, type ScanResult, type SourceHealth, type SourceId, type SourceProvider, type SourceTrack } from '@bitchord/shared/sources';
 import type { LibraryDatabase } from './db';
+import { RcloneProcessManager } from '../rclone/process';
+import { RcloneSourceProvider } from '../rclone/provider';
 
 export class SourceRegistry {
   private readonly providers = new Map<SourceId, SourceProvider>();
 
-  constructor(private readonly db: LibraryDatabase) {
+  constructor(
+    private readonly db: LibraryDatabase,
+    readonly rcloneManager = new RcloneProcessManager(),
+  ) {
+    this.register(new RcloneSourceProvider(db, rcloneManager));
     this.register(jellyfinSourceStub);
   }
 
@@ -18,6 +24,14 @@ export class SourceRegistry {
 
   list(): SourceProvider[] {
     return [...this.providers.values()];
+  }
+
+  resolveTrack(track: SourceTrack): SourceTrack {
+    const provider = this.providers.get(track.source);
+    if (!provider) return track;
+    const resolvedUrl = provider.getStreamUrl(track);
+    if (typeof resolvedUrl !== 'string' || resolvedUrl === track.streamUrl) return track;
+    return { ...track, streamUrl: resolvedUrl };
   }
 
   async healthCheck(id: SourceId): Promise<SourceHealth> {

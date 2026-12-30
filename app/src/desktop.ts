@@ -298,6 +298,60 @@ interface DesktopApi {
     health(sourceId: SourceId): Promise<SourceHealth>;
     onScanProgress(callback: (progress: ScanProgress) => void): () => void;
   };
+  /** rclone zero-mount process manager & settings (desktop/src/rclone/). */
+  rclone?: {
+    getConfig(): Promise<{
+      rclonePath: string;
+      configPath: string;
+      remote: string;
+      port: number;
+      enabled: boolean;
+    } | null>;
+    setConfig(patch: {
+      rclonePath?: string;
+      configPath?: string;
+      remote?: string;
+      port?: number;
+      enabled?: boolean;
+    }): Promise<{
+      rclonePath: string;
+      configPath: string;
+      remote: string;
+      port: number;
+      enabled: boolean;
+    } | null>;
+    status(): Promise<{
+      state: 'stopped' | 'starting' | 'running' | 'error';
+      pid: number | null;
+      port: number | null;
+      baseUrl: string | null;
+      error: string | null;
+    } | null>;
+    start(): Promise<{
+      state: 'stopped' | 'starting' | 'running' | 'error';
+      pid: number | null;
+      port: number | null;
+      baseUrl: string | null;
+      error: string | null;
+    } | null>;
+    stop(): Promise<{
+      state: 'stopped' | 'starting' | 'running' | 'error';
+      pid: number | null;
+      port: number | null;
+      baseUrl: string | null;
+      error: string | null;
+    } | null>;
+    pickFile(kind: 'exe' | 'conf'): Promise<string | null>;
+    onStatusChange(
+      callback: (status: {
+        state: 'stopped' | 'starting' | 'running' | 'error';
+        pid: number | null;
+        port: number | null;
+        baseUrl: string | null;
+        error: string | null;
+      }) => void,
+    ): () => void;
+  };
 }
 
 /** A release of TeamBitChord/BitChord-PC newer than this app (desktop/src/updateRelease.ts). */

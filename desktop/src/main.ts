@@ -408,5 +408,9 @@ app.on('before-quit', () => {
   playbackFlush();
   flushDesktopSettings();
   configFlush();
-  closeLibraryDb();
+  void closeLibraryDb();
+});
+
+app.on('will-quit', () => {
+  void closeLibraryDb();
 });

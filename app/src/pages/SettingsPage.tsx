@@ -1,5 +1,5 @@
 import { useState, type ComponentType, type ReactNode } from 'react';
-import { ChevronRight, Download, Monitor, Palette, PlayCircle, Search, Video, X } from 'lucide-react';
+import { ChevronRight, Cloud, Download, Monitor, Palette, PlayCircle, Search, Video, X } from 'lucide-react';
 import { config } from '@/config';
 import { desktop } from '@/desktop';
 import { PageHeader } from '@/components/PageHeader';
@@ -52,10 +52,12 @@ export default function SettingsPage() {
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
   const match = (title: string) => !q || title.toLowerCase().includes(q);
+  const sourcesMatch = config.desktop && (match('Sources') || match('rclone') || match('Jellyfin'));
   const desktopMatch = config.desktop && (match('Desktop') || match('Tray') || match('Menu Bar'));
   const playbackMatch =
     match('Playback') || (config.desktop && (match('Bit-Perfect') || match('Bit Perfect') || match('DAC') || match('WASAPI')));
   const generalMatch =
+    sourcesMatch ||
     desktopMatch ||
     playbackMatch ||
     ['Downloads', 'Content Preference', 'Appearance'].some((title) => match(title));
@@ -94,6 +96,9 @@ export default function SettingsPage() {
         {/* General settings */}
         {generalMatch && (
           <Card>
+            {sourcesMatch && (
+              <LinkRow to="/settings/sources" icon={<Cloud size={20} />} title="Sources" value="rclone HTTP, Jellyfin" />
+            )}
             {match('Downloads') && (
               <LinkRow to="/settings/downloads" icon={<Download size={20} />} title="Downloads" value="Offline playback" />
             )}

@@ -159,6 +159,19 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
       return () => ipcRenderer.removeListener('bitchord-library:scan-progress', handler);
     },
   },
+  rclone: {
+    getConfig: () => ipcRenderer.invoke('bitchord-rclone:get-config'),
+    setConfig: (patch: unknown) => ipcRenderer.invoke('bitchord-rclone:set-config', patch),
+    status: () => ipcRenderer.invoke('bitchord-rclone:status'),
+    start: () => ipcRenderer.invoke('bitchord-rclone:start'),
+    stop: () => ipcRenderer.invoke('bitchord-rclone:stop'),
+    pickFile: (kind: 'exe' | 'conf') => ipcRenderer.invoke('bitchord-rclone:pick-file', kind),
+    onStatusChange: (callback: (status: unknown) => void) => {
+      const handler = (_event: unknown, value: unknown) => callback(value);
+      ipcRenderer.on('bitchord-rclone:status-change', handler);
+      return () => ipcRenderer.removeListener('bitchord-rclone:status-change', handler);
+    },
+  },
   updates: {
     snapshot: () => ipcRenderer.invoke('bitchord-update:snapshot'),
     check: () => ipcRenderer.invoke('bitchord-update:check'),

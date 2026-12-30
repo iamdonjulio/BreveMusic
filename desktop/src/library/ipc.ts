@@ -1,9 +1,10 @@
-import { app, type BrowserWindow, ipcMain, net, protocol } from 'electron';
+import { app, type BrowserWindow, dialog, ipcMain, net, protocol } from 'electron';
 import { existsSync } from 'node:fs';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { SourceConfigRecord, SourceId, SourcePlaybackState } from '@bitchord/shared/sources';
 import { DEV } from '../appPaths';
+import { loadRcloneConfig, saveRcloneConfig, type RcloneConfig } from '../rclone/config';
 import { ARTWORK_SCHEME, LibraryDatabase } from './db';
 import { SourceRegistry } from './registry';
 
@@ -29,7 +30,10 @@ export function getSourceRegistry(): SourceRegistry {
   return registryInstance;
 }
 
-export function closeLibraryDb(): void {
+export async function closeLibraryDb(): Promise<void> {
+  if (registryInstance) {
+    await registryInstance.rcloneManager.stop().catch(() => {});
+  }
   dbInstance?.close();
   dbInstance = null;
   registryInstance = null;
@@ -57,18 +61,33 @@ export function registerArtworkProtocol(): void {
 export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage: FromPage): void {
   const db = getLibraryDb();
   const registry = getSourceRegistry();
+  const rclone = registry.rcloneManager;
   registerArtworkProtocol();
+
+  rclone.onStatusChange((status) => {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('bitchord-rclone:status-change', status);
+    }
+  });
+
+  // Silently start rclone serve http on launch if configured and enabled.
+  const initialRclone = loadRcloneConfig(db);
+  if (initialRclone.enabled && initialRclone.remote.trim()) {
+    void rclone.start(initialRclone);
+  }
 
   ipcMain.handle('bitchord-library:tracks', (event, limit?: unknown, offset?: unknown) => {
     if (!fromPage(event)) return [];
     const l = typeof limit === 'number' && Number.isFinite(limit) ? limit : 500;
     const o = typeof offset === 'number' && Number.isFinite(offset) ? offset : 0;
-    return db.getTracks(l, o);
+    return db.getTracks(l, o).map((t) => registry.resolveTrack(t));
   });
 
   ipcMain.handle('bitchord-library:track', (event, id: unknown) => {
     if (!fromPage(event) || typeof id !== 'string') return null;
-    return db.getTrackById(id);
+    const track = db.getTrackById(id);
+    return track ? registry.resolveTrack(track) : null;
   });
 
   ipcMain.handle('bitchord-library:albums', (event) => {
@@ -77,7 +96,9 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
 
   ipcMain.handle('bitchord-library:album', (event, albumId: unknown) => {
     if (!fromPage(event) || typeof albumId !== 'string') return null;
-    return db.getAlbumDetail(albumId);
+    const detail = db.getAlbumDetail(albumId);
+    if (!detail) return null;
+    return { album: detail.album, tracks: detail.tracks.map((t) => registry.resolveTrack(t)) };
   });
 
   ipcMain.handle('bitchord-library:artists', (event) => {
@@ -86,12 +107,19 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
 
   ipcMain.handle('bitchord-library:artist', (event, idOrName: unknown) => {
     if (!fromPage(event) || typeof idOrName !== 'string') return null;
-    return db.getArtistDetail(idOrName);
+    const detail = db.getArtistDetail(idOrName);
+    if (!detail) return null;
+    return {
+      artist: detail.artist,
+      albums: detail.albums,
+      tracks: detail.tracks.map((t) => registry.resolveTrack(t)),
+    };
   });
 
   ipcMain.handle('bitchord-library:search', (event, query: unknown) => {
     if (!fromPage(event) || typeof query !== 'string') return { tracks: [], albums: [], artists: [] };
-    return db.searchLibrary(query);
+    const res = db.searchLibrary(query);
+    return { ...res, tracks: res.tracks.map((t) => registry.resolveTrack(t)) };
   });
 
   ipcMain.handle('bitchord-library:playback-get', (event) => {
@@ -134,5 +162,55 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
       return { ok: false, message: 'Invalid source' };
     }
     return registry.healthCheck(sourceId as SourceId);
+  });
+
+  // ---- rclone process & settings IPC --------------------------------------------
+
+  ipcMain.handle('bitchord-rclone:get-config', (event) => {
+    return fromPage(event) ? loadRcloneConfig(db) : null;
+  });
+
+  ipcMain.handle('bitchord-rclone:set-config', async (event, patch: unknown) => {
+    if (!fromPage(event) || !patch || typeof patch !== 'object') return null;
+    const next = saveRcloneConfig(db, patch as Partial<RcloneConfig>);
+    if (next.enabled) {
+      await rclone.start(next);
+    } else {
+      await rclone.stop();
+    }
+    return next;
+  });
+
+  ipcMain.handle('bitchord-rclone:status', (event) => {
+    return fromPage(event) ? rclone.getStatus() : null;
+  });
+
+  ipcMain.handle('bitchord-rclone:start', async (event) => {
+    if (!fromPage(event)) return null;
+    const next = saveRcloneConfig(db, { enabled: true });
+    return rclone.start(next);
+  });
+
+  ipcMain.handle('bitchord-rclone:stop', async (event) => {
+    if (!fromPage(event)) return null;
+    saveRcloneConfig(db, { enabled: false });
+    await rclone.stop();
+    return rclone.getStatus();
+  });
+
+  ipcMain.handle('bitchord-rclone:pick-file', async (event, kind: unknown) => {
+    if (!fromPage(event) || (kind !== 'exe' && kind !== 'conf')) return null;
+    const win = getMainWindow();
+    const filters =
+      kind === 'exe'
+        ? [{ name: 'rclone executable', extensions: ['exe'] }, { name: 'All Files', extensions: ['*'] }]
+        : [{ name: 'rclone config', extensions: ['conf'] }, { name: 'All Files', extensions: ['*'] }];
+    const result = await dialog.showOpenDialog(win ?? undefined!, {
+      title: kind === 'exe' ? 'Select rclone.exe' : 'Select rclone.conf',
+      properties: ['openFile'],
+      filters,
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    return result.filePaths[0];
   });
 }
