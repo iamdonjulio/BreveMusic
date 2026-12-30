@@ -7,6 +7,16 @@ export interface SourceScanContext {
   force?: boolean;
 }
 
+export interface SourceScanResult {
+  tracks: SourceTrack[];
+  result: ScanResult;
+  /** Optional incremental delta; when set, registry upserts/deletes without rewriting unchanged rows. */
+  delta?: {
+    upserts: SourceTrack[];
+    removeIds: string[];
+  };
+}
+
 /**
  * Unified contract that every music backend (`rclone`, `jellyfin`, etc.) implements
  * so the library SQLite indexer and UI remain completely source-agnostic.
@@ -16,7 +26,7 @@ export interface SourceProvider {
   readonly name: string;
 
   /** Crawls the source and returns normalized tracks ready for SQLite indexing. */
-  scan(context?: SourceScanContext): Promise<{ tracks: SourceTrack[]; result: ScanResult }>;
+  scan(context?: SourceScanContext): Promise<SourceScanResult>;
 
   /** Resolves a playable HTTP/local stream URL for the given track. */
   getStreamUrl(track: SourceTrack): Promise<string> | string;

@@ -30,6 +30,8 @@ export interface SourceTrack {
   source: SourceId;
   /** Relative path or remote item ID within the source. */
   sourcePath: string;
+  /** File size in bytes when known (used for incremental sync diffing). */
+  size?: number | null;
   /** Last modified timestamp (epoch ms). */
   modifiedAt: number;
 }
@@ -85,6 +87,7 @@ export interface ScanProgress {
 export interface ScanResult {
   source: SourceId;
   indexedCount: number;
+  skippedCount?: number;
   removedCount: number;
   errors: string[];
   durationMs: number;

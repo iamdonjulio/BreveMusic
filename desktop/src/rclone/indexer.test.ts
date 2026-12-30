@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  buildRcloneLsjsonArgs,
   crawlAndIndexRclone,
   crawlAudioFiles,
   fallbackMetadataFromPath,
   parseDirectoryListing,
+  parseRcloneLsjsonOutput,
+  stableTrackId,
 } from './indexer';
 
 function makeMinimalWav(sampleRate = 44100, channels = 2, bitDepth = 16, durationSec = 2): Uint8Array {
@@ -126,5 +129,197 @@ describe('rclone directory crawler & fallback tag parser', () => {
     // 96 kHz * 2 ch * 24-bit = 4608 kbps
     expect(tracks[0]!.bitrate).toBeGreaterThan(4500);
     expect(tracks[0]!.bitrate).toBeLessThan(4700);
+  });
+
+  it('builds lsjson args and parses Path/Size/ModTime entries', () => {
+    expect(buildRcloneLsjsonArgs({ remote: 'DonVault:Mujik', configPath: 'C:\\rclone.conf' })).toEqual([
+      'lsjson',
+      '-R',
+      '--files-only',
+      'DonVault:Mujik',
+      '--config',
+      'C:\\rclone.conf',
+    ]);
+
+    const files = parseRcloneLsjsonOutput(
+      JSON.stringify([
+        { Path: 'Album/01 Track.flac', Size: 42000000, ModTime: '2025-02-01T10:00:00Z', IsDir: false },
+        { Path: 'Album/cover.jpg', Size: 120000, ModTime: '2025-02-01T10:00:00Z', IsDir: false },
+        { Path: 'Album', Size: -1, ModTime: '2025-02-01T10:00:00Z', IsDir: true },
+      ]),
+      'http://127.0.0.1:8080/',
+    );
+
+    expect(files).toHaveLength(1);
+    expect(files[0]).toEqual({
+      relativePath: 'Album/01 Track.flac',
+      encodedPath: 'Album/01%20Track.flac',
+      streamUrl: 'http://127.0.0.1:8080/Album/01%20Track.flac',
+      size: 42000000,
+      modifiedAt: Date.parse('2025-02-01T10:00:00Z'),
+    });
+  });
+
+  it('skips unchanged tracks, re-indexes new/modified tracks, flags deleted tracks, and falls back on lsjson error', async () => {
+    const wavHeader = makeMinimalWav(44100, 2, 16, 2);
+    const wavSize = 44100 * 2 * 2 * 2 + 44;
+    const modUnchanged = Date.parse('2025-01-01T00:00:00Z');
+    const modChanged = Date.parse('2025-03-01T00:00:00Z');
+
+    const existing = [
+      {
+        id: stableTrackId('Keep.wav'),
+        title: 'Keep',
+        artist: 'Artist',
+        album: 'Album',
+        albumArtist: 'Artist',
+        trackNumber: 1,
+        discNumber: null,
+        year: 2025,
+        duration: 2,
+        format: 'WAV',
+        bitrate: 1411,
+        sampleRate: 44100,
+        bitDepth: 16,
+        artworkPath: null,
+        streamUrl: 'http://127.0.0.1:8080/Keep.wav',
+        source: 'rclone' as const,
+        sourcePath: 'Keep.wav',
+        size: wavSize,
+        modifiedAt: modUnchanged,
+      },
+      {
+        id: stableTrackId('Modified.wav'),
+        title: 'Modified Old',
+        artist: 'Artist',
+        album: 'Album',
+        albumArtist: 'Artist',
+        trackNumber: 2,
+        discNumber: null,
+        year: 2025,
+        duration: 2,
+        format: 'WAV',
+        bitrate: 1411,
+        sampleRate: 44100,
+        bitDepth: 16,
+        artworkPath: null,
+        streamUrl: 'http://127.0.0.1:8080/Modified.wav',
+        source: 'rclone' as const,
+        sourcePath: 'Modified.wav',
+        size: wavSize,
+        modifiedAt: modUnchanged,
+      },
+      {
+        id: stableTrackId('Deleted.wav'),
+        title: 'Deleted',
+        artist: 'Artist',
+        album: 'Album',
+        albumArtist: 'Artist',
+        trackNumber: 3,
+        discNumber: null,
+        year: 2025,
+        duration: 2,
+        format: 'WAV',
+        bitrate: 1411,
+        sampleRate: 44100,
+        bitDepth: 16,
+        artworkPath: null,
+        streamUrl: 'http://127.0.0.1:8080/Deleted.wav',
+        source: 'rclone' as const,
+        sourcePath: 'Deleted.wav',
+        size: wavSize,
+        modifiedAt: modUnchanged,
+      },
+    ];
+
+    const fetchedUrls: string[] = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      fetchedUrls.push(url);
+      return new Response(wavHeader.buffer as ArrayBuffer, {
+        status: 206,
+        headers: { 'Content-Range': `bytes 0-${wavHeader.byteLength - 1}/${wavSize}` },
+      });
+    });
+
+    const listed = [
+      {
+        relativePath: 'Keep.wav',
+        encodedPath: 'Keep.wav',
+        streamUrl: 'http://127.0.0.1:8080/Keep.wav',
+        size: wavSize,
+        modifiedAt: modUnchanged,
+      },
+      {
+        relativePath: 'Modified.wav',
+        encodedPath: 'Modified.wav',
+        streamUrl: 'http://127.0.0.1:8080/Modified.wav',
+        size: wavSize,
+        modifiedAt: modChanged,
+      },
+      {
+        relativePath: 'New.wav',
+        encodedPath: 'New.wav',
+        streamUrl: 'http://127.0.0.1:8080/New.wav',
+        size: wavSize,
+        modifiedAt: modChanged,
+      },
+    ];
+
+    const out = await crawlAndIndexRclone({
+      baseUrl: 'http://127.0.0.1:8080',
+      db: { saveArtwork: () => 'bitchord-artwork://art/none.jpg', getSourceTracks: () => existing },
+      rcloneConfig: { rclonePath: '', configPath: '', remote: 'DonVault:Mujik' },
+      listFilesViaLsjson: async () => listed,
+      fetchFn: mockFetch as unknown as typeof fetch,
+    });
+
+    expect([...new Set(fetchedUrls)].sort()).toEqual([
+      'http://127.0.0.1:8080/Modified.wav',
+      'http://127.0.0.1:8080/New.wav',
+    ]);
+    expect(out.result.indexedCount).toBe(2);
+    expect(out.result.skippedCount).toBe(1);
+    expect(out.result.removedCount).toBe(1);
+    expect(out.delta?.removeIds).toEqual([stableTrackId('Deleted.wav')]);
+    expect(out.delta?.upserts.map((t) => t.sourcePath)).toEqual(['Modified.wav', 'New.wav']);
+
+    // Force rescan ignores matching ModTime + Size and fetches all files.
+    fetchedUrls.length = 0;
+    const forced = await crawlAndIndexRclone({
+      baseUrl: 'http://127.0.0.1:8080',
+      db: { saveArtwork: () => 'bitchord-artwork://art/none.jpg', getSourceTracks: () => existing },
+      rcloneConfig: { rclonePath: '', configPath: '', remote: 'DonVault:Mujik' },
+      force: true,
+      listFilesViaLsjson: async () => listed,
+      fetchFn: mockFetch as unknown as typeof fetch,
+    });
+    expect(new Set(fetchedUrls).size).toBe(3);
+    expect(forced.result.indexedCount).toBe(3);
+    expect(forced.result.skippedCount).toBe(0);
+
+    // Fallback to HTTP directory crawler when lsjson fails.
+    const fallbackFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === 'http://127.0.0.1:8080/') {
+        return new Response('<a href="Fallback.wav">Fallback.wav</a>', { status: 200 });
+      }
+      return new Response(wavHeader.buffer as ArrayBuffer, {
+        status: 206,
+        headers: { 'Content-Range': `bytes 0-${wavHeader.byteLength - 1}/${wavSize}` },
+      });
+    });
+
+    const fallbackOut = await crawlAndIndexRclone({
+      baseUrl: 'http://127.0.0.1:8080',
+      db: { saveArtwork: () => 'bitchord-artwork://art/none.jpg', getSourceTracks: () => [] },
+      rcloneConfig: { rclonePath: '', configPath: '', remote: 'DonVault:Mujik' },
+      listFilesViaLsjson: async () => {
+        throw new Error('lsjson unavailable');
+      },
+      fetchFn: fallbackFetch as unknown as typeof fetch,
+    });
+    expect(fallbackOut.result.indexedCount).toBe(1);
+    expect(fallbackOut.tracks[0]!.sourcePath).toBe('Fallback.wav');
   });
 });

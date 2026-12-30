@@ -11,6 +11,7 @@ function makeConfig(overrides: Partial<RcloneConfig> = {}): RcloneConfig {
     remote: 'DonVault:Mujik',
     port: 8080,
     enabled: true,
+    syncOnLaunch: false,
     ...overrides,
   };
 }

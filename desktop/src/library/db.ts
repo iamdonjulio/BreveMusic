@@ -48,6 +48,7 @@ interface TrackRow {
   stream_url: string;
   source: SourceId;
   source_path: string;
+  size: number | null;
   modified_at: number;
 }
 
@@ -106,6 +107,7 @@ function rowToTrack(row: TrackRow): SourceTrack {
     streamUrl: row.stream_url,
     source: row.source,
     sourcePath: row.source_path,
+    size: row.size ?? null,
     modifiedAt: row.modified_at,
   };
 }
@@ -156,6 +158,7 @@ export class LibraryDatabase {
         stream_url TEXT NOT NULL,
         source TEXT NOT NULL,
         source_path TEXT NOT NULL,
+        size INTEGER,
         modified_at INTEGER NOT NULL,
         UNIQUE(source, source_path)
       );
@@ -197,6 +200,11 @@ export class LibraryDatabase {
         last_scanned_at INTEGER
       );
     `);
+
+    const cols = this.db.prepare('PRAGMA table_info(tracks)').all() as unknown as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'size')) {
+      this.db.exec('ALTER TABLE tracks ADD COLUMN size INTEGER');
+    }
   }
 
   close(): void {
@@ -247,13 +255,49 @@ export class LibraryDatabase {
     }
   }
 
+  /** Applies incremental upserts and deletes for [source] in a single transaction, skipping album rebuild if unchanged. */
+  applyIncrementalSync(source: SourceId, upserts: SourceTrack[], removeIds: string[]): { removedCount: number } {
+    if (upserts.length === 0 && removeIds.length === 0) {
+      return { removedCount: 0 };
+    }
+    this.db.exec('BEGIN');
+    try {
+      let removedCount = 0;
+      if (removeIds.length > 0) {
+        const delStmt = this.db.prepare('DELETE FROM tracks WHERE source = ? AND id = ?');
+        for (const id of removeIds) {
+          const info = delStmt.run(source, id);
+          removedCount += Number(info.changes ?? 0);
+        }
+      }
+      if (upserts.length > 0) {
+        this.insertTracksInternal(upserts);
+      }
+      if (removedCount > 0 || upserts.length > 0) {
+        this.rebuildAlbums();
+      }
+      this.db.exec('COMMIT');
+      return { removedCount };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  getSourceTracks(source: SourceId): SourceTrack[] {
+    const rows = this.db
+      .prepare('SELECT * FROM tracks WHERE source = ? ORDER BY source_path ASC')
+      .all(source) as unknown as TrackRow[];
+    return rows.map(rowToTrack);
+  }
+
   private insertTracksInternal(tracks: SourceTrack[]): void {
     const stmt = this.db.prepare(`
       INSERT INTO tracks (
         id, title, artist, album, album_artist, track_number, disc_number, year,
         duration, format, bitrate, sample_rate, bit_depth, artwork_path,
-        stream_url, source, source_path, modified_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        stream_url, source, source_path, size, modified_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         artist = excluded.artist,
@@ -271,6 +315,7 @@ export class LibraryDatabase {
         stream_url = excluded.stream_url,
         source = excluded.source,
         source_path = excluded.source_path,
+        size = excluded.size,
         modified_at = excluded.modified_at
     `);
 
@@ -293,6 +338,7 @@ export class LibraryDatabase {
         t.streamUrl,
         t.source,
         t.sourcePath,
+        t.size ?? null,
         t.modifiedAt,
       );
     }

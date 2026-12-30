@@ -112,11 +112,28 @@ export const useUi = create<UiState>()((set) => ({
         return { fullScreen: true, fullScreenPhase: 'opening' };
       }
       if (s.fullScreenPhase === 'closed' || s.fullScreenPhase === 'closing') return s;
-      return { fullScreen: true, fullScreenPhase: 'closing' };
+      return {
+        fullScreen: true,
+        fullScreenPhase: 'closing',
+        sidePanel: s.sidePanel === 'lyrics' ? null : s.sidePanel,
+      };
     }),
-  setFullScreenPhase: (phase) => set({ fullScreenPhase: phase, fullScreen: phase !== 'closed' }),
+  setFullScreenPhase: (phase) =>
+    set((s) => ({
+      fullScreenPhase: phase,
+      fullScreen: phase !== 'closed',
+      sidePanel: (s.fullScreen || s.fullScreenPhase !== 'closed') && phase === 'closed' && s.sidePanel === 'lyrics' ? null : s.sidePanel,
+    })),
   finishCloseFullScreen: () =>
-    set((s) => (s.fullScreenPhase === 'closing' ? { fullScreenPhase: 'closed', fullScreen: false } : s)),
+    set((s) =>
+      s.fullScreenPhase === 'closing'
+        ? {
+            fullScreenPhase: 'closed',
+            fullScreen: false,
+            sidePanel: s.sidePanel === 'lyrics' ? null : s.sidePanel,
+          }
+        : s,
+    ),
   drawerOpen: false,
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
   installBannerDismissed: sessionStorage.getItem(BANNER_KEY) === '1',

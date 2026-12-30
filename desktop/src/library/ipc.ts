@@ -71,10 +71,29 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     }
   });
 
-  // Silently start rclone serve http on launch if configured and enabled.
+  const sendScanProgress = (progress: unknown) => {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('bitchord-library:scan-progress', progress);
+    }
+  };
+
+  // Silently start rclone serve http on launch if configured and enabled, then optionally run incremental sync.
   const initialRclone = loadRcloneConfig(db);
   if (initialRclone.enabled && initialRclone.remote.trim()) {
-    void rclone.start(initialRclone);
+    void rclone
+      .start(initialRclone)
+      .then(async (status) => {
+        if (status.state !== 'running') return;
+        const latest = loadRcloneConfig(db);
+        if (!latest.syncOnLaunch) return;
+        const health = await rclone.healthCheck();
+        if (!health.ok) return;
+        await registry.scanSource('rclone', sendScanProgress, { force: false });
+      })
+      .catch((err) => {
+        console.warn('BitChord: background rclone startup/sync failed:', err);
+      });
   }
 
   ipcMain.handle('bitchord-library:tracks', (event, limit?: unknown, offset?: unknown) => {
@@ -150,16 +169,7 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
   ipcMain.handle('bitchord-library:scan', async (event, sourceId: unknown, options?: unknown) => {
     if (!fromPage(event) || (sourceId !== 'rclone' && sourceId !== 'jellyfin')) return null;
     const force = Boolean(options && typeof options === 'object' && (options as { force?: unknown }).force === true);
-    return registry.scanSource(
-      sourceId as SourceId,
-      (progress) => {
-        const win = getMainWindow();
-        if (win && !win.isDestroyed()) {
-          win.webContents.send('bitchord-library:scan-progress', progress);
-        }
-      },
-      { force },
-    );
+    return registry.scanSource(sourceId as SourceId, sendScanProgress, { force });
   });
 
   ipcMain.handle('bitchord-library:health', async (event, sourceId: unknown) => {
@@ -177,11 +187,17 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
 
   ipcMain.handle('bitchord-rclone:set-config', async (event, patch: unknown) => {
     if (!fromPage(event) || !patch || typeof patch !== 'object') return null;
+    const prev = loadRcloneConfig(db);
     const next = saveRcloneConfig(db, patch as Partial<RcloneConfig>);
-    if (next.enabled) {
-      await rclone.start(next);
-    } else {
+    const serverConfigChanged =
+      prev.rclonePath !== next.rclonePath ||
+      prev.configPath !== next.configPath ||
+      prev.remote !== next.remote ||
+      prev.port !== next.port;
+    if (!next.enabled) {
       await rclone.stop();
+    } else if (serverConfigChanged || rclone.getStatus().state !== 'running') {
+      await rclone.start(next);
     }
     return next;
   });

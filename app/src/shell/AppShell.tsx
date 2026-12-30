@@ -4,6 +4,8 @@ import { Outlet, useNavigate } from 'react-router';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { config } from '@/config';
 import { isMobileBrowser } from '@/lib/platform';
+import { queryClient } from '@/lib/queryClient';
+import { desktop } from '@/desktop';
 import { useUi } from '@/state/ui';
 import { startConfigSync } from '@/desktopConfigSync';
 import { useDesktopPlaybackSync } from '@/desktopPlaybackSync';
@@ -44,6 +46,16 @@ export function AppShell() {
   useDiscordPresence();
   // Desktop app: mirror settings into the user's Music folder config file.
   useEffect(() => startConfigSync(), []);
+  // Refresh local library queries when a background scan completes (e.g. Sync on launch).
+  useEffect(
+    () =>
+      desktop?.library?.onScanProgress((p) => {
+        if (p.phase === 'done') {
+          void queryClient.invalidateQueries({ queryKey: ['music'] });
+        }
+      }),
+    [],
+  );
   // Desktop app: persist & restore last played track + timestamp (local or YouTube account).
   useDesktopPlaybackSync(navigate);
   const bannerDismissed = useUi((s) => s.installBannerDismissed);

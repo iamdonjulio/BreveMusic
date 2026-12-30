@@ -1,7 +1,7 @@
 import type { SourceHealth, SourceProvider, SourceScanContext, SourceTrack } from '@bitchord/shared/sources';
 import type { LibraryDatabase } from '../library/db';
 import { loadRcloneConfig } from './config';
-import { crawlAndIndexRclone } from './indexer';
+import { crawlAndIndexRclone, encodeRelativePath } from './indexer';
 import type { RcloneProcessManager } from './process';
 
 function extractRemoteFolderHint(remote: string): string | undefined {
@@ -51,6 +51,14 @@ export class RcloneSourceProvider implements SourceProvider {
     return crawlAndIndexRclone({
       baseUrl: status.baseUrl,
       db: this.db,
+      rcloneConfig: config,
+      force: context?.force,
+      refreshServer: context?.force
+        ? undefined
+        : async () => {
+            const restarted = await this.processManager.start(config);
+            return restarted.state === 'running' ? restarted.baseUrl : null;
+          },
       onProgress: context?.onProgress,
       signal: context?.signal,
       remoteFolderHint: extractRemoteFolderHint(config.remote),
@@ -60,11 +68,7 @@ export class RcloneSourceProvider implements SourceProvider {
   getStreamUrl(track: SourceTrack): string {
     const baseUrl = this.processManager.getStatus().baseUrl;
     if (!baseUrl) return track.streamUrl;
-    const encodedPath = track.sourcePath
-      .split('/')
-      .map((seg) => encodeURIComponent(seg))
-      .join('/');
-    return `${baseUrl}/${encodedPath}`;
+    return `${baseUrl}/${encodeRelativePath(track.sourcePath)}`;
   }
 
   getArtwork(track: SourceTrack): string | null {

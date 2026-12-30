@@ -28,6 +28,7 @@ export default function SourcesSettingsPage() {
   const [remote, setRemote] = useState('DonVault:Mujik');
   const [portText, setPortText] = useState('8080');
   const [enabled, setEnabled] = useState(false);
+  const [syncOnLaunch, setSyncOnLaunch] = useState(false);
   const [status, setStatus] = useState<RcloneStatus>({
     state: 'stopped',
     pid: null,
@@ -52,6 +53,7 @@ export default function SourcesSettingsPage() {
       setRemote(cfg.remote || 'DonVault:Mujik');
       setPortText(String(cfg.port || 8080));
       setEnabled(cfg.enabled);
+      setSyncOnLaunch(Boolean(cfg.syncOnLaunch));
     });
     void rcloneApi.status().then((st) => st && setStatus(st));
 
@@ -68,7 +70,7 @@ export default function SourcesSettingsPage() {
     return Number.isInteger(n) && n > 0 && n <= 65535 ? n : 8080;
   };
 
-  const saveConfig = async (nextEnabled = enabled) => {
+  const saveConfig = async (nextEnabled = enabled, nextSyncOnLaunch = syncOnLaunch) => {
     if (!desktop?.rclone) return;
     setSaving(true);
     try {
@@ -78,6 +80,7 @@ export default function SourcesSettingsPage() {
         remote: remote.trim() || 'DonVault:Mujik',
         port: parsedPort(),
         enabled: nextEnabled,
+        syncOnLaunch: nextSyncOnLaunch,
       });
       if (updated) {
         setRclonePath(updated.rclonePath);
@@ -85,6 +88,7 @@ export default function SourcesSettingsPage() {
         setRemote(updated.remote);
         setPortText(String(updated.port));
         setEnabled(updated.enabled);
+        setSyncOnLaunch(Boolean(updated.syncOnLaunch));
       }
     } finally {
       setSaving(false);
@@ -93,7 +97,12 @@ export default function SourcesSettingsPage() {
 
   const handleToggleEnabled = async (next: boolean) => {
     setEnabled(next);
-    await saveConfig(next);
+    await saveConfig(next, syncOnLaunch);
+  };
+
+  const handleToggleSyncOnLaunch = async (next: boolean) => {
+    setSyncOnLaunch(next);
+    await saveConfig(enabled, next);
   };
 
   const handleStartStop = async () => {
@@ -136,6 +145,16 @@ export default function SourcesSettingsPage() {
 
   const isRunning = status.state === 'running' || status.state === 'starting';
 
+  const isSyncing = scanning || progress?.phase === 'listing' || progress?.phase === 'indexing';
+
+  const formatResultSummary = (res: ScanResult) => {
+    const parts = [`Indexed ${res.indexedCount}`];
+    if (res.skippedCount) parts.push(`${res.skippedCount} unchanged`);
+    if (res.removedCount) parts.push(`${res.removedCount} removed`);
+    const base = `${parts.join(' · ')} in ${(res.durationMs / 1000).toFixed(1)}s`;
+    return res.errors.length ? `${base} (${res.errors.length} warnings)` : base;
+  };
+
   return (
     <div className={settingsUi.centered}>
       <PageHeader title="Sources" back fallback="/settings" />
@@ -149,6 +168,15 @@ export default function SourcesSettingsPage() {
             checked={enabled}
             disabled={saving}
             onChange={(next) => void handleToggleEnabled(next)}
+          />
+
+          <Toggle
+            label="Sync on launch"
+            detail="Quietly run an incremental sync in the background after rclone starts."
+            icon={<RefreshCw size={18} />}
+            checked={syncOnLaunch}
+            disabled={saving}
+            onChange={(next) => void handleToggleSyncOnLaunch(next)}
           />
 
           <div className={`${settingsUi.row} gap-3`}>
@@ -262,33 +290,23 @@ export default function SourcesSettingsPage() {
           </label>
 
           <div className={`${settingsUi.row} flex-col items-stretch gap-3`}>
-            <div className="flex items-center justify-between gap-3">
-              <div className={settingsUi.rowText}>
-                <span>Library Indexer</span>
-                <span className={settingsUi.rowDetail}>
-                  {scanning && progress
-                    ? progress.phase === 'listing'
-                      ? 'Listing remote directories…'
-                      : `Indexing ${progress.scanned}/${progress.total}${progress.currentPath ? ` · ${progress.currentPath}` : ''}`
-                    : lastResult
-                      ? `Indexed ${lastResult.indexedCount} tracks in ${(lastResult.durationMs / 1000).toFixed(1)}s${lastResult.errors.length ? ` (${lastResult.errors.length} warnings)` : ''}`
-                      : 'Manual scan only (HTTP Range header indexing)'}
-                </span>
-              </div>
-              <button
-                type="button"
-                className={settingsUi.secondaryButton}
-                disabled={saving}
-                onClick={() => void saveConfig(enabled)}
-              >
-                Save
-              </button>
+            <div className={settingsUi.rowText}>
+              <span>Library Indexer</span>
+              <span className={settingsUi.rowDetail}>
+                {isSyncing && progress
+                  ? progress.phase === 'listing'
+                    ? 'Listing remote files via rclone…'
+                    : `Indexing ${progress.scanned}/${progress.total}${progress.currentPath ? ` · ${progress.currentPath}` : ''}`
+                  : lastResult
+                    ? formatResultSummary(lastResult)
+                    : 'Incremental sync via rclone lsjson & HTTP Range headers'}
+              </span>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 className={settingsUi.secondaryButton}
-                disabled={scanning || saving}
+                disabled={isSyncing || saving}
                 title="Restart rclone to flush directory cache and rescan all files"
                 onClick={() => void handleScan(true)}
               >
@@ -300,12 +318,12 @@ export default function SourcesSettingsPage() {
               <button
                 type="button"
                 className={settingsUi.primaryButton}
-                disabled={scanning || saving}
+                disabled={isSyncing || saving}
                 onClick={() => void handleScan(false)}
               >
                 <span className="inline-flex items-center gap-1.5">
-                  <RefreshCw size={14} className={scanning ? 'animate-spin' : ''} />
-                  {scanning ? 'Scanning…' : 'Scan / Refresh Library'}
+                  <RefreshCw size={14} className={isSyncing ? 'animate-spin' : ''} />
+                  {isSyncing ? 'Scanning…' : 'Scan / Refresh Library'}
                 </span>
               </button>
             </div>

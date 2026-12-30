@@ -118,4 +118,44 @@ describe('LibraryDatabase (SQLite)', () => {
 
     db.close();
   });
+
+  it('applies incremental sync upserts and deletes while preserving unchanged tracks', () => {
+    const db = makeTempDb();
+    db.replaceSourceTracks('rclone', [
+      sampleTrack({ id: 't1', title: 'Airbag', trackNumber: 1, size: 30_000_000 }),
+      sampleTrack({
+        id: 't2',
+        title: 'Paranoid Android',
+        trackNumber: 2,
+        sourcePath: 'Radiohead/OK Computer/02 Paranoid Android.flac',
+        size: 40_000_000,
+      }),
+    ]);
+
+    const { removedCount } = db.applyIncrementalSync(
+      'rclone',
+      [
+        sampleTrack({
+          id: 't3',
+          title: 'Subterranean Homesick Alien',
+          trackNumber: 3,
+          sourcePath: 'Radiohead/OK Computer/03 Subterranean.flac',
+          size: 35_000_000,
+        }),
+      ],
+      ['t2'],
+    );
+
+    expect(removedCount).toBe(1);
+    const remaining = db.getSourceTracks('rclone');
+    expect(remaining.map((t) => t.id)).toEqual(['t1', 't3']);
+    expect(remaining[0]!.size).toBe(30_000_000);
+    expect(remaining[1]!.size).toBe(35_000_000);
+
+    const albums = db.getAlbums();
+    expect(albums).toHaveLength(1);
+    expect(albums[0]!.trackCount).toBe(2);
+
+    db.close();
+  });
 });

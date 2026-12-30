@@ -9,6 +9,7 @@ export interface RcloneConfig {
   remote: string;
   port: number;
   enabled: boolean;
+  syncOnLaunch: boolean;
 }
 
 export const DEFAULT_RCLONE_REMOTE = 'DonVault:Mujik';
@@ -44,6 +45,7 @@ export function defaultRcloneConfig(): RcloneConfig {
     remote: DEFAULT_RCLONE_REMOTE,
     port: DEFAULT_RCLONE_PORT,
     enabled: false,
+    syncOnLaunch: false,
   };
 }
 
@@ -59,6 +61,7 @@ export function normalizeRcloneConfig(raw: Partial<RcloneConfig> | null | undefi
     remote: typeof raw?.remote === 'string' && raw.remote.trim() ? raw.remote.trim() : defaults.remote,
     port,
     enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : defaults.enabled,
+    syncOnLaunch: typeof raw?.syncOnLaunch === 'boolean' ? raw.syncOnLaunch : defaults.syncOnLaunch,
   };
 }
 

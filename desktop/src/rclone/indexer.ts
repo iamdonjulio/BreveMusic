@@ -1,8 +1,11 @@
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { extname } from 'node:path';
 import type { IAudioMetadata } from 'music-metadata';
-import type { ScanProgress, ScanResult, SourceTrack } from '@bitchord/shared/sources';
+import type { ScanProgress, SourceScanResult, SourceTrack } from '@bitchord/shared/sources';
 import type { LibraryDatabase } from '../library/db';
+import { detectDefaultRclonePath, type RcloneConfig } from './config';
 
 export const SUPPORTED_AUDIO_EXTENSIONS = new Set([
   '.flac',
@@ -23,6 +26,131 @@ export interface CrawledAudioFile {
   relativePath: string;
   encodedPath: string;
   streamUrl: string;
+  size?: number;
+  modifiedAt?: number;
+}
+
+export interface RcloneLsjsonEntry {
+  Path?: string;
+  Size?: number;
+  ModTime?: string;
+  IsDir?: boolean;
+}
+
+export function encodeRelativePath(relativePath: string): string {
+  return relativePath
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+}
+
+export function buildRcloneLsjsonArgs(config: Pick<RcloneConfig, 'remote' | 'configPath'>): string[] {
+  const args = ['lsjson', '-R', '--files-only', config.remote];
+  if (config.configPath) {
+    args.push('--config', config.configPath);
+  }
+  return args;
+}
+
+export function parseRcloneLsjsonOutput(rawJson: string, baseUrl: string): CrawledAudioFile[] {
+  const parsed: unknown = JSON.parse(rawJson);
+  if (!Array.isArray(parsed)) {
+    throw new Error('rclone lsjson did not return a JSON array.');
+  }
+  const normalizedBase = baseUrl.replace(/\/+$/, '');
+  const files: CrawledAudioFile[] = [];
+
+  for (const item of parsed as RcloneLsjsonEntry[]) {
+    if (!item || item.IsDir || typeof item.Path !== 'string') continue;
+    const relativePath = item.Path.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!relativePath) continue;
+    const ext = extname(relativePath).toLowerCase();
+    if (!SUPPORTED_AUDIO_EXTENSIONS.has(ext)) continue;
+
+    const encodedPath = encodeRelativePath(relativePath);
+    const size = typeof item.Size === 'number' && Number.isFinite(item.Size) && item.Size >= 0 ? item.Size : undefined;
+    const modMs = typeof item.ModTime === 'string' ? Date.parse(item.ModTime) : NaN;
+    const modifiedAt = Number.isFinite(modMs) ? modMs : undefined;
+
+    files.push({
+      relativePath,
+      encodedPath,
+      streamUrl: `${normalizedBase}/${encodedPath}`,
+      size,
+      modifiedAt,
+    });
+  }
+
+  return files;
+}
+
+export async function listAudioFilesViaLsjson(
+  baseUrl: string,
+  config: Pick<RcloneConfig, 'rclonePath' | 'configPath' | 'remote'>,
+  signal?: AbortSignal,
+  spawnFn: typeof spawn = spawn,
+): Promise<CrawledAudioFile[]> {
+  if (!config.remote.trim()) {
+    throw new Error('Remote path is required for rclone lsjson.');
+  }
+  if (config.rclonePath && !existsSync(config.rclonePath)) {
+    throw new Error(`rclone binary not found at ${config.rclonePath}`);
+  }
+
+  const binary =
+    config.rclonePath || detectDefaultRclonePath() || (process.platform === 'win32' ? 'rclone.exe' : 'rclone');
+  const args = buildRcloneLsjsonArgs(config);
+
+  const stdout = await new Promise<string>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Scan aborted'));
+      return;
+    }
+
+    const child = spawnFn(binary, args, {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const chunks: Buffer[] = [];
+    let stderrTail = '';
+    let settled = false;
+
+    const finish = (err?: Error, out?: string) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      if (err) reject(err);
+      else resolve(out ?? '');
+    };
+
+    const onAbort = () => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Ignore if already exited.
+      }
+      finish(new Error('Scan aborted'));
+    };
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+    });
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      stderrTail = `${stderrTail}${chunk.toString()}`.slice(-1000);
+    });
+    child.once('error', (err: Error) => finish(err));
+    child.once('close', (code: number | null) => {
+      if (code === 0) {
+        finish(undefined, Buffer.concat(chunks).toString('utf8'));
+      } else {
+        finish(new Error(stderrTail.trim() || `rclone lsjson exited with code ${code ?? 'unknown'}`));
+      }
+    });
+  });
+
+  return parseRcloneLsjsonOutput(stdout, baseUrl);
 }
 
 export interface FallbackTags {
@@ -242,17 +370,38 @@ export async function parseAudioTrackWithRange(
   fetchFn: typeof fetch = fetch,
   signal?: AbortSignal,
   remoteFolderHint?: string,
+  refreshStreamBaseUrl?: () => Promise<string | null>,
 ): Promise<SourceTrack> {
   const ext = extname(file.relativePath).toLowerCase();
   const mimeType = mimeForExt(ext);
   const fallback = fallbackMetadataFromPath(file.relativePath, remoteFolderHint);
 
-  let chunk = await fetchRangeChunk(file.streamUrl, INITIAL_RANGE_BYTES - 1, fetchFn, signal);
+  let streamUrl = file.streamUrl;
+  let chunk: { bytes: Uint8Array; totalSize?: number; lastModified: number };
+  try {
+    chunk = await fetchRangeChunk(streamUrl, INITIAL_RANGE_BYTES - 1, fetchFn, signal);
+  } catch (err) {
+    // If rclone serve http has a stale 72h dir cache for a newly listed file, restart once and retry.
+    const msg = err instanceof Error ? err.message : String(err);
+    if (refreshStreamBaseUrl && /\bHTTP (?:404|416)\b/.test(msg)) {
+      const nextBase = await refreshStreamBaseUrl();
+      if (nextBase) {
+        streamUrl = `${nextBase.replace(/\/+$/, '')}/${file.encodedPath}`;
+        chunk = await fetchRangeChunk(streamUrl, INITIAL_RANGE_BYTES - 1, fetchFn, signal);
+      } else {
+        throw err;
+      }
+    } else {
+      throw err;
+    }
+  }
   let meta: IAudioMetadata | null = null;
   const { parseBuffer } = await import('music-metadata');
 
+  const effectiveTotalSize = file.size ?? chunk.totalSize;
+
   try {
-    meta = await parseBuffer(chunk.bytes, { mimeType, size: chunk.totalSize }, { duration: true, skipCovers: false });
+    meta = await parseBuffer(chunk.bytes, { mimeType, size: effectiveTotalSize }, { duration: true, skipCovers: false });
   } catch (err) {
     console.warn(`BitChord rclone indexer: parseBuffer failed for ${file.relativePath}`, err);
     meta = null;
@@ -261,17 +410,17 @@ export async function parseAudioTrackWithRange(
   // If artwork or duration is missing and the file is larger than our initial chunk, fetch up to 4 MB.
   const needsMore =
     (!meta?.common.picture?.length || !meta?.format.duration) &&
-    chunk.totalSize !== undefined &&
-    chunk.totalSize > chunk.bytes.byteLength &&
+    effectiveTotalSize !== undefined &&
+    effectiveTotalSize > chunk.bytes.byteLength &&
     chunk.bytes.byteLength < EXPANDED_RANGE_BYTES;
 
   if (needsMore) {
     try {
-      const expanded = await fetchRangeChunk(file.streamUrl, EXPANDED_RANGE_BYTES - 1, fetchFn, signal);
+      const expanded = await fetchRangeChunk(streamUrl, EXPANDED_RANGE_BYTES - 1, fetchFn, signal);
       chunk = expanded;
       meta = await parseBuffer(
         chunk.bytes,
-        { mimeType, size: chunk.totalSize },
+        { mimeType, size: file.size ?? chunk.totalSize },
         { duration: true, skipCovers: false },
       );
     } catch {
@@ -279,6 +428,7 @@ export async function parseAudioTrackWithRange(
     }
   }
 
+  const totalBytes = file.size ?? chunk.totalSize;
   const common = meta?.common;
   const format = meta?.format;
   const resolvedFormat = formatNameForExt(ext, format?.container, format?.codec);
@@ -286,20 +436,20 @@ export async function parseAudioTrackWithRange(
   if (
     duration === 0 &&
     (resolvedFormat === 'WAV' || resolvedFormat === 'AIFF') &&
-    chunk.totalSize &&
-    chunk.totalSize > 44 &&
+    totalBytes &&
+    totalBytes > 44 &&
     format?.sampleRate &&
     format?.bitsPerSample &&
     format?.numberOfChannels
   ) {
     const bytesPerSec = format.sampleRate * format.numberOfChannels * (format.bitsPerSample / 8);
     if (bytesPerSec > 0) {
-      duration = (chunk.totalSize - 44) / bytesPerSec;
+      duration = (totalBytes - 44) / bytesPerSec;
     }
   }
   const bitrate =
-    chunk.totalSize && duration > 0
-      ? Math.round((chunk.totalSize * 8) / duration / 1000)
+    totalBytes && duration > 0
+      ? Math.round((totalBytes * 8) / duration / 1000)
       : format?.bitrate && Number.isFinite(format.bitrate)
         ? Math.round(format.bitrate / 1000)
         : null;
@@ -328,17 +478,26 @@ export async function parseAudioTrackWithRange(
     sampleRate: format?.sampleRate ?? null,
     bitDepth: format?.bitsPerSample ?? null,
     artworkPath,
-    streamUrl: file.streamUrl,
+    streamUrl,
     source: 'rclone',
     sourcePath: file.relativePath,
-    modifiedAt: chunk.lastModified,
+    size: totalBytes ?? null,
+    modifiedAt: file.modifiedAt ?? chunk.lastModified,
   };
 }
 
 export interface IndexerOptions {
   baseUrl: string;
-  db: Pick<LibraryDatabase, 'saveArtwork'>;
+  db: Pick<LibraryDatabase, 'saveArtwork'> & Partial<Pick<LibraryDatabase, 'getSourceTracks'>>;
+  rcloneConfig?: Pick<RcloneConfig, 'rclonePath' | 'configPath' | 'remote'>;
+  force?: boolean;
   fetchFn?: typeof fetch;
+  listFilesViaLsjson?: (
+    baseUrl: string,
+    config: Pick<RcloneConfig, 'rclonePath' | 'configPath' | 'remote'>,
+    signal?: AbortSignal,
+  ) => Promise<CrawledAudioFile[]>;
+  refreshServer?: () => Promise<string | null>;
   onProgress?: (progress: ScanProgress) => void;
   signal?: AbortSignal;
   remoteFolderHint?: string;
@@ -347,11 +506,15 @@ export interface IndexerOptions {
 export async function crawlAndIndexRclone({
   baseUrl,
   db,
+  rcloneConfig,
+  force = false,
   fetchFn = fetch,
+  listFilesViaLsjson = listAudioFilesViaLsjson,
+  refreshServer,
   onProgress,
   signal,
   remoteFolderHint,
-}: IndexerOptions): Promise<{ tracks: SourceTrack[]; result: ScanResult }> {
+}: IndexerOptions): Promise<SourceScanResult> {
   const started = Date.now();
   onProgress?.({
     source: 'rclone',
@@ -360,18 +523,61 @@ export async function crawlAndIndexRclone({
     total: 0,
   });
 
-  const files = await crawlAudioFiles(baseUrl, fetchFn, signal);
-  const total = files.length;
-  const tracks: SourceTrack[] = [];
+  let files: CrawledAudioFile[];
+  if (rcloneConfig?.remote.trim()) {
+    try {
+      files = await listFilesViaLsjson(baseUrl, rcloneConfig, signal);
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      console.warn('BitChord rclone indexer: lsjson failed, falling back to HTTP directory crawl:', err);
+      files = await crawlAudioFiles(baseUrl, fetchFn, signal);
+    }
+  } else {
+    files = await crawlAudioFiles(baseUrl, fetchFn, signal);
+  }
+
+  const existingTracks = db.getSourceTracks?.('rclone') ?? [];
+  const existingByPath = new Map(existingTracks.map((t) => [t.sourcePath, t]));
+  const remotePathSet = new Set(files.map((f) => f.relativePath));
+  const removeIds = existingTracks.filter((t) => !remotePathSet.has(t.sourcePath)).map((t) => t.id);
+
+  const skippedTracks: SourceTrack[] = [];
+  const toIndex: CrawledAudioFile[] = [];
+
+  for (const file of files) {
+    const existing = existingByPath.get(file.relativePath);
+    const modMatches =
+      existing !== undefined && file.modifiedAt !== undefined && existing.modifiedAt === file.modifiedAt;
+    const sizeMatches =
+      existing !== undefined && (existing.size == null || file.size === undefined || existing.size === file.size);
+    if (!force && existing && modMatches && sizeMatches) {
+      skippedTracks.push(existing);
+    } else {
+      toIndex.push(file);
+    }
+  }
+
+  const total = toIndex.length;
+  const upserts: SourceTrack[] = [];
   const errors: string[] = [];
   let cursor = 0;
   let scanned = 0;
 
+  let refreshPromise: Promise<string | null> | null = null;
+  const refreshOnce = refreshServer
+    ? () => {
+        if (!refreshPromise) {
+          refreshPromise = refreshServer();
+        }
+        return refreshPromise;
+      }
+    : undefined;
+
   const workers = Array.from({ length: Math.min(INDEX_CONCURRENCY, Math.max(1, total)) }, async () => {
-    while (cursor < files.length) {
+    while (cursor < toIndex.length) {
       if (signal?.aborted) return;
       const idx = cursor++;
-      const file = files[idx]!;
+      const file = toIndex[idx]!;
       onProgress?.({
         source: 'rclone',
         phase: 'indexing',
@@ -380,8 +586,8 @@ export async function crawlAndIndexRclone({
         currentPath: file.relativePath,
       });
       try {
-        const track = await parseAudioTrackWithRange(file, db, fetchFn, signal, remoteFolderHint);
-        tracks.push(track);
+        const track = await parseAudioTrackWithRange(file, db, fetchFn, signal, remoteFolderHint, refreshOnce);
+        upserts.push(track);
       } catch (error) {
         errors.push(`${file.relativePath}: ${error instanceof Error ? error.message : String(error)}`);
       } finally {
@@ -407,11 +613,16 @@ export async function crawlAndIndexRclone({
   });
 
   return {
-    tracks,
+    tracks: [...skippedTracks, ...upserts],
+    delta: {
+      upserts,
+      removeIds,
+    },
     result: {
       source: 'rclone',
-      indexedCount: tracks.length,
-      removedCount: 0,
+      indexedCount: upserts.length,
+      skippedCount: skippedTracks.length,
+      removedCount: removeIds.length,
       errors,
       durationMs: Date.now() - started,
     },

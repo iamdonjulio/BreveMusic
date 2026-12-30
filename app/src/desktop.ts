@@ -306,6 +306,7 @@ interface DesktopApi {
       remote: string;
       port: number;
       enabled: boolean;
+      syncOnLaunch: boolean;
     } | null>;
     setConfig(patch: {
       rclonePath?: string;
@@ -313,12 +314,14 @@ interface DesktopApi {
       remote?: string;
       port?: number;
       enabled?: boolean;
+      syncOnLaunch?: boolean;
     }): Promise<{
       rclonePath: string;
       configPath: string;
       remote: string;
       port: number;
       enabled: boolean;
+      syncOnLaunch: boolean;
     } | null>;
     status(): Promise<{
       state: 'stopped' | 'starting' | 'running' | 'error';
