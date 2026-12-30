@@ -12,7 +12,7 @@ export interface RcloneConfig {
   syncOnLaunch: boolean;
 }
 
-export const DEFAULT_RCLONE_REMOTE = 'DonVault:Mujik';
+export const DEFAULT_RCLONE_REMOTE = 'myremote:Music';
 export const DEFAULT_RCLONE_PORT = 8080;
 
 export function detectDefaultRclonePath(envPath = process.env.PATH ?? '', platform = process.platform): string {

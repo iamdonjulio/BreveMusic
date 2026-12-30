@@ -14,7 +14,7 @@
 
 <br/>
 
-[**Features**](#features) · [**Architecture**](#architecture) · [**Development**](#development) · [**Roadmap**](#roadmap)
+[**Features**](#features) · [**Architecture**](#architecture) · [**Development**](#development) · [**Roadmap**](#roadmap) · [**Inspiration & Credits**](#inspiration)
 
 </div>
 
@@ -74,6 +74,11 @@ pnpm --filter @bitchord/desktop dist
 ## <a id="roadmap"></a>Roadmap
 
 - **Phase 2: Jellyfin `SourceProvider`** — direct lossless streaming and library sync alongside `rclone` using the same unified SQLite catalog and UI.
+
+## <a id="inspiration"></a>Inspiration & Credits
+
+- Started as a fork of [**BitChord**](https://github.com/TeamBitChord/BitChord-PC), keeping its Apple Music-inspired desktop interface, Windows bit-perfect WASAPI audio pipeline, and lyrics experience while stripping away cloud-streaming dependencies.
+- Inspired by [**Symfonium**](https://symfonium.app/) for seamless cloud-to-local lossless playback — adapted into a clean, local-first desktop player powered by `rclone` and SQLite.
 
 ---
 

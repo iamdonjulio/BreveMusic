@@ -25,7 +25,7 @@ const STATUS_LABEL: Record<RcloneStatus['state'], string> = {
 export default function SourcesSettingsPage() {
   const [rclonePath, setRclonePath] = useState('');
   const [configPath, setConfigPath] = useState('');
-  const [remote, setRemote] = useState('DonVault:Mujik');
+  const [remote, setRemote] = useState('myremote:Music');
   const [portText, setPortText] = useState('8080');
   const [enabled, setEnabled] = useState(false);
   const [syncOnLaunch, setSyncOnLaunch] = useState(false);
@@ -50,7 +50,7 @@ export default function SourcesSettingsPage() {
       if (!cfg) return;
       setRclonePath(cfg.rclonePath);
       setConfigPath(cfg.configPath);
-      setRemote(cfg.remote || 'DonVault:Mujik');
+      setRemote(cfg.remote || 'myremote:Music');
       setPortText(String(cfg.port || 8080));
       setEnabled(cfg.enabled);
       setSyncOnLaunch(Boolean(cfg.syncOnLaunch));
@@ -77,7 +77,7 @@ export default function SourcesSettingsPage() {
       const updated = await desktop.rclone.setConfig({
         rclonePath: rclonePath.trim(),
         configPath: configPath.trim(),
-        remote: remote.trim() || 'DonVault:Mujik',
+        remote: remote.trim() || 'myremote:Music',
         port: parsedPort(),
         enabled: nextEnabled,
         syncOnLaunch: nextSyncOnLaunch,
@@ -264,11 +264,11 @@ export default function SourcesSettingsPage() {
           <label className={settingsUi.controlRow}>
             <div className={settingsUi.rowText}>
               <span>Remote Path</span>
-              <span className={settingsUi.rowDetail}>Configured rclone remote & folder (e.g. DonVault:Mujik)</span>
+              <span className={settingsUi.rowDetail}>Configured rclone remote & folder (e.g. myremote:Music)</span>
             </div>
             <input
               className={settingsUi.input}
-              placeholder="DonVault:Mujik"
+              placeholder="myremote:Music"
               title={remote}
               value={remote}
               onChange={(e) => setRemote(e.currentTarget.value)}

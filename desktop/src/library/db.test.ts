@@ -108,13 +108,13 @@ describe('LibraryDatabase (SQLite)', () => {
       id: 'rclone',
       name: 'rclone HTTP',
       enabled: true,
-      configJson: JSON.stringify({ remote: 'DonVault:Mujik', port: 8080 }),
+      configJson: JSON.stringify({ remote: 'myremote:Music', port: 8080 }),
       lastScannedAt: null,
     });
 
     const cfg = db.getSourceConfig('rclone');
     expect(cfg?.enabled).toBe(true);
-    expect(JSON.parse(cfg!.configJson).remote).toBe('DonVault:Mujik');
+    expect(JSON.parse(cfg!.configJson).remote).toBe('myremote:Music');
 
     db.close();
   });

@@ -132,11 +132,11 @@ describe('rclone directory crawler & fallback tag parser', () => {
   });
 
   it('builds lsjson args and parses Path/Size/ModTime entries', () => {
-    expect(buildRcloneLsjsonArgs({ remote: 'DonVault:Mujik', configPath: 'C:\\rclone.conf' })).toEqual([
+    expect(buildRcloneLsjsonArgs({ remote: 'myremote:Music', configPath: 'C:\\rclone.conf' })).toEqual([
       'lsjson',
       '-R',
       '--files-only',
-      'DonVault:Mujik',
+      'myremote:Music',
       '--config',
       'C:\\rclone.conf',
     ]);
@@ -269,7 +269,7 @@ describe('rclone directory crawler & fallback tag parser', () => {
     const out = await crawlAndIndexRclone({
       baseUrl: 'http://127.0.0.1:8080',
       db: { saveArtwork: () => 'bitchord-artwork://art/none.jpg', getSourceTracks: () => existing },
-      rcloneConfig: { rclonePath: '', configPath: '', remote: 'DonVault:Mujik' },
+      rcloneConfig: { rclonePath: '', configPath: '', remote: 'myremote:Music' },
       listFilesViaLsjson: async () => listed,
       fetchFn: mockFetch as unknown as typeof fetch,
     });
@@ -289,7 +289,7 @@ describe('rclone directory crawler & fallback tag parser', () => {
     const forced = await crawlAndIndexRclone({
       baseUrl: 'http://127.0.0.1:8080',
       db: { saveArtwork: () => 'bitchord-artwork://art/none.jpg', getSourceTracks: () => existing },
-      rcloneConfig: { rclonePath: '', configPath: '', remote: 'DonVault:Mujik' },
+      rcloneConfig: { rclonePath: '', configPath: '', remote: 'myremote:Music' },
       force: true,
       listFilesViaLsjson: async () => listed,
       fetchFn: mockFetch as unknown as typeof fetch,
@@ -313,7 +313,7 @@ describe('rclone directory crawler & fallback tag parser', () => {
     const fallbackOut = await crawlAndIndexRclone({
       baseUrl: 'http://127.0.0.1:8080',
       db: { saveArtwork: () => 'bitchord-artwork://art/none.jpg', getSourceTracks: () => [] },
-      rcloneConfig: { rclonePath: '', configPath: '', remote: 'DonVault:Mujik' },
+      rcloneConfig: { rclonePath: '', configPath: '', remote: 'myremote:Music' },
       listFilesViaLsjson: async () => {
         throw new Error('lsjson unavailable');
       },

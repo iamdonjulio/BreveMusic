@@ -142,7 +142,7 @@ export class RcloneProcessManager {
         pid: null,
         port: null,
         baseUrl: null,
-        error: 'Remote path is required (for example, DonVault:Mujik).',
+        error: 'Remote path is required (for example, myremote:Music).',
       };
       this.emit(errStatus);
       return errStatus;

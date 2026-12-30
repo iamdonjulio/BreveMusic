@@ -8,7 +8,7 @@ function makeConfig(overrides: Partial<RcloneConfig> = {}): RcloneConfig {
   return {
     rclonePath: 'C:\\tools\\rclone.exe',
     configPath: 'C:\\Users\\test\\AppData\\Roaming\\rclone\\rclone.conf',
-    remote: 'DonVault:Mujik',
+    remote: 'myremote:Music',
     port: 8080,
     enabled: true,
     syncOnLaunch: false,
@@ -22,7 +22,7 @@ describe('RcloneProcessManager', () => {
     expect(args).toEqual([
       'serve',
       'http',
-      'DonVault:Mujik',
+      'myremote:Music',
       '--config',
       'C:\\Users\\test\\AppData\\Roaming\\rclone\\rclone.conf',
       '--addr',
@@ -62,7 +62,7 @@ describe('RcloneProcessManager', () => {
     expect(status.baseUrl).toBe('http://127.0.0.1:18080');
     expect(spawnMock).toHaveBeenCalledWith(
       'C:\\tools\\rclone.exe',
-      expect.arrayContaining(['serve', 'http', 'DonVault:Mujik', '--addr', '127.0.0.1:18080', '--dir-cache-time', '72h']),
+      expect.arrayContaining(['serve', 'http', 'myremote:Music', '--addr', '127.0.0.1:18080', '--dir-cache-time', '72h']),
       expect.objectContaining({ windowsHide: true }),
     );
 
