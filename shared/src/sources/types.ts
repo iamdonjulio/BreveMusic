@@ -1,0 +1,96 @@
+/** Supported media sources. */
+export type SourceId = 'rclone' | 'jellyfin';
+
+/**
+ * Source-agnostic normalized track model stored in SQLite and consumed by the renderer UI.
+ */
+export interface SourceTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  albumArtist: string;
+  trackNumber: number | null;
+  discNumber: number | null;
+  year: number | null;
+  /** Track duration in seconds. */
+  duration: number;
+  /** Container/codec label, e.g. 'FLAC', 'WAV', 'ALAC', 'MP3', 'AAC'. */
+  format: string;
+  /** Bitrate in kbps when known. */
+  bitrate: number | null;
+  /** Sample rate in Hz (e.g. 44100, 96000, 192000). */
+  sampleRate: number | null;
+  /** Bit depth (e.g. 16, 24, 32) when lossless. */
+  bitDepth: number | null;
+  /** Local cached artwork file path or URI (e.g. bitchord-cover://... or relative filename). */
+  artworkPath: string | null;
+  /** Direct HTTP or local stream URL for playback. */
+  streamUrl: string;
+  source: SourceId;
+  /** Relative path or remote item ID within the source. */
+  sourcePath: string;
+  /** Last modified timestamp (epoch ms). */
+  modifiedAt: number;
+}
+
+/** Album grouping derived from indexed tracks. */
+export interface SourceAlbum {
+  id: string;
+  title: string;
+  artist: string;
+  year: number | null;
+  artworkPath: string | null;
+  trackCount: number;
+  duration: number;
+  source: SourceId;
+}
+
+/** Artist summary derived from indexed tracks. */
+export interface SourceArtist {
+  id: string;
+  name: string;
+  artworkPath: string | null;
+  albumCount: number;
+  trackCount: number;
+}
+
+/** Persisted playback resume state stored in SQLite. */
+export interface SourcePlaybackState {
+  lastTrackId: string | null;
+  queue: SourceTrack[];
+  queueIndex: number;
+  positionSec: number;
+  updatedAt: number;
+}
+
+/** Per-source configuration record persisted in SQLite `sources` table. */
+export interface SourceConfigRecord {
+  id: SourceId;
+  name: string;
+  enabled: boolean;
+  configJson: string;
+  lastScannedAt: number | null;
+}
+
+export interface ScanProgress {
+  source: SourceId;
+  phase: 'listing' | 'indexing' | 'done' | 'error';
+  scanned: number;
+  total: number;
+  currentPath?: string;
+  message?: string;
+}
+
+export interface ScanResult {
+  source: SourceId;
+  indexedCount: number;
+  removedCount: number;
+  errors: string[];
+  durationMs: number;
+}
+
+export interface SourceHealth {
+  ok: boolean;
+  message?: string;
+}

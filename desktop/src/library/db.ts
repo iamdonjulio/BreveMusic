@@ -1,0 +1,558 @@
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type {
+  SourceAlbum,
+  SourceArtist,
+  SourceConfigRecord,
+  SourceId,
+  SourcePlaybackState,
+  SourceTrack,
+} from '@bitchord/shared/sources';
+
+export const ARTWORK_SCHEME = 'bitchord-artwork';
+
+export interface AlbumDetail {
+  album: SourceAlbum;
+  tracks: SourceTrack[];
+}
+
+export interface ArtistDetail {
+  artist: SourceArtist;
+  albums: SourceAlbum[];
+  tracks: SourceTrack[];
+}
+
+export interface LibrarySearchResult {
+  tracks: SourceTrack[];
+  albums: SourceAlbum[];
+  artists: SourceArtist[];
+}
+
+interface TrackRow {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  album_artist: string;
+  track_number: number | null;
+  disc_number: number | null;
+  year: number | null;
+  duration: number;
+  format: string;
+  bitrate: number | null;
+  sample_rate: number | null;
+  bit_depth: number | null;
+  artwork_path: string | null;
+  stream_url: string;
+  source: SourceId;
+  source_path: string;
+  modified_at: number;
+}
+
+interface AlbumRow {
+  id: string;
+  title: string;
+  artist: string;
+  year: number | null;
+  artwork_path: string | null;
+  track_count: number;
+  duration: number;
+  source: SourceId;
+}
+
+interface PlaybackStateRow {
+  last_track_id: string | null;
+  queue_json: string;
+  queue_index: number;
+  position_sec: number;
+  updated_at: number;
+}
+
+interface SourceRow {
+  id: SourceId;
+  name: string;
+  enabled: number;
+  config_json: string;
+  last_scanned_at: number | null;
+}
+
+function stableAlbumId(source: SourceId, albumArtist: string, album: string): string {
+  const key = `${source}::${albumArtist.trim().toLowerCase()}::${album.trim().toLowerCase()}`;
+  return `alb_${createHash('sha1').update(key).digest('hex').slice(0, 16)}`;
+}
+
+function stableArtistId(name: string): string {
+  return `art_${createHash('sha1').update(name.trim().toLowerCase()).digest('hex').slice(0, 16)}`;
+}
+
+function rowToTrack(row: TrackRow): SourceTrack {
+  return {
+    id: row.id,
+    title: row.title,
+    artist: row.artist,
+    album: row.album,
+    albumArtist: row.album_artist,
+    trackNumber: row.track_number,
+    discNumber: row.disc_number,
+    year: row.year,
+    duration: row.duration,
+    format: row.format,
+    bitrate: row.bitrate,
+    sampleRate: row.sample_rate,
+    bitDepth: row.bit_depth,
+    artworkPath: row.artwork_path,
+    streamUrl: row.stream_url,
+    source: row.source,
+    sourcePath: row.source_path,
+    modifiedAt: row.modified_at,
+  };
+}
+
+function rowToAlbum(row: AlbumRow): SourceAlbum {
+  return {
+    id: row.id,
+    title: row.title,
+    artist: row.artist,
+    year: row.year,
+    artworkPath: row.artwork_path,
+    trackCount: row.track_count,
+    duration: row.duration,
+    source: row.source,
+  };
+}
+
+export class LibraryDatabase {
+  private readonly db: DatabaseSync;
+  readonly artworkDir: string;
+
+  constructor(dbPath: string, artworkDir: string) {
+    mkdirSync(dirname(dbPath), { recursive: true });
+    mkdirSync(artworkDir, { recursive: true });
+    this.artworkDir = artworkDir;
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;');
+    this.migrate();
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS tracks (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        artist TEXT NOT NULL,
+        album TEXT NOT NULL,
+        album_artist TEXT NOT NULL,
+        track_number INTEGER,
+        disc_number INTEGER,
+        year INTEGER,
+        duration REAL NOT NULL,
+        format TEXT NOT NULL,
+        bitrate INTEGER,
+        sample_rate INTEGER,
+        bit_depth INTEGER,
+        artwork_path TEXT,
+        stream_url TEXT NOT NULL,
+        source TEXT NOT NULL,
+        source_path TEXT NOT NULL,
+        modified_at INTEGER NOT NULL,
+        UNIQUE(source, source_path)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
+      CREATE INDEX IF NOT EXISTS idx_tracks_album_artist ON tracks(album_artist);
+      CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
+      CREATE INDEX IF NOT EXISTS idx_tracks_title ON tracks(title);
+      CREATE INDEX IF NOT EXISTS idx_tracks_source ON tracks(source);
+
+      CREATE TABLE IF NOT EXISTS albums (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        artist TEXT NOT NULL,
+        year INTEGER,
+        artwork_path TEXT,
+        track_count INTEGER NOT NULL,
+        duration REAL NOT NULL,
+        source TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_albums_artist ON albums(artist);
+      CREATE INDEX IF NOT EXISTS idx_albums_title ON albums(title);
+
+      CREATE TABLE IF NOT EXISTS playback_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        last_track_id TEXT,
+        queue_json TEXT NOT NULL,
+        queue_index INTEGER NOT NULL,
+        position_sec REAL NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS sources (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL,
+        config_json TEXT NOT NULL,
+        last_scanned_at INTEGER
+      );
+    `);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  /**
+   * Saves extracted cover art bytes under `artworkDir` keyed by content hash
+   * and returns the `bitchord-artwork://` URL to store on tracks/albums.
+   */
+  saveArtwork(bytes: Uint8Array, mimeOrExt: string): string {
+    const ext = mimeOrExt.includes('png') ? 'png' : mimeOrExt.includes('webp') ? 'webp' : 'jpg';
+    const hash = createHash('sha1').update(bytes).digest('hex');
+    const filename = `${hash}.${ext}`;
+    const fullPath = join(this.artworkDir, filename);
+    if (!existsSync(fullPath)) {
+      writeFileSync(fullPath, bytes);
+    }
+    return `${ARTWORK_SCHEME}://art/${filename}`;
+  }
+
+  /** Replaces all indexed tracks for [source] inside a single transaction and rebuilds album groupings. */
+  replaceSourceTracks(source: SourceId, tracks: SourceTrack[]): { removedCount: number } {
+    this.db.exec('BEGIN');
+    try {
+      const prevRow = this.db.prepare('SELECT COUNT(*) as cnt FROM tracks WHERE source = ?').get(source) as { cnt: number };
+      this.db.prepare('DELETE FROM tracks WHERE source = ?').run(source);
+      this.insertTracksInternal(tracks);
+      this.rebuildAlbums();
+      this.db.exec('COMMIT');
+      return { removedCount: prevRow?.cnt ?? 0 };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  upsertTracks(tracks: SourceTrack[]): void {
+    if (!tracks.length) return;
+    this.db.exec('BEGIN');
+    try {
+      this.insertTracksInternal(tracks);
+      this.rebuildAlbums();
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private insertTracksInternal(tracks: SourceTrack[]): void {
+    const stmt = this.db.prepare(`
+      INSERT INTO tracks (
+        id, title, artist, album, album_artist, track_number, disc_number, year,
+        duration, format, bitrate, sample_rate, bit_depth, artwork_path,
+        stream_url, source, source_path, modified_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        artist = excluded.artist,
+        album = excluded.album,
+        album_artist = excluded.album_artist,
+        track_number = excluded.track_number,
+        disc_number = excluded.disc_number,
+        year = excluded.year,
+        duration = excluded.duration,
+        format = excluded.format,
+        bitrate = excluded.bitrate,
+        sample_rate = excluded.sample_rate,
+        bit_depth = excluded.bit_depth,
+        artwork_path = excluded.artwork_path,
+        stream_url = excluded.stream_url,
+        source = excluded.source,
+        source_path = excluded.source_path,
+        modified_at = excluded.modified_at
+    `);
+
+    for (const t of tracks) {
+      stmt.run(
+        t.id,
+        t.title,
+        t.artist,
+        t.album,
+        t.albumArtist,
+        t.trackNumber,
+        t.discNumber,
+        t.year,
+        t.duration,
+        t.format,
+        t.bitrate,
+        t.sampleRate,
+        t.bitDepth,
+        t.artworkPath,
+        t.streamUrl,
+        t.source,
+        t.sourcePath,
+        t.modifiedAt,
+      );
+    }
+  }
+
+  private rebuildAlbums(): void {
+    this.db.exec('DELETE FROM albums');
+    const rows = this.db
+      .prepare('SELECT * FROM tracks ORDER BY album_artist ASC, album ASC, disc_number ASC, track_number ASC, title ASC')
+      .all() as unknown as TrackRow[];
+
+    const groups = new Map<string, SourceAlbum>();
+    for (const row of rows) {
+      const albumArtist = row.album_artist || row.artist || 'Unknown Artist';
+      const albumTitle = row.album || 'Unknown Album';
+      const id = stableAlbumId(row.source, albumArtist, albumTitle);
+      const existing = groups.get(id);
+      if (existing) {
+        existing.trackCount += 1;
+        existing.duration += row.duration;
+        if (!existing.artworkPath && row.artwork_path) existing.artworkPath = row.artwork_path;
+        if (!existing.year && row.year) existing.year = row.year;
+      } else {
+        groups.set(id, {
+          id,
+          title: albumTitle,
+          artist: albumArtist,
+          year: row.year,
+          artworkPath: row.artwork_path,
+          trackCount: 1,
+          duration: row.duration,
+          source: row.source,
+        });
+      }
+    }
+
+    const insertAlbum = this.db.prepare(`
+      INSERT INTO albums (id, title, artist, year, artwork_path, track_count, duration, source)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const album of groups.values()) {
+      insertAlbum.run(
+        album.id,
+        album.title,
+        album.artist,
+        album.year,
+        album.artworkPath,
+        album.trackCount,
+        album.duration,
+        album.source,
+      );
+    }
+  }
+
+  getTracks(limit = 500, offset = 0): SourceTrack[] {
+    const rows = this.db
+      .prepare('SELECT * FROM tracks ORDER BY artist ASC, album ASC, disc_number ASC, track_number ASC, title ASC LIMIT ? OFFSET ?')
+      .all(limit, offset) as unknown as TrackRow[];
+    return rows.map(rowToTrack);
+  }
+
+  getTrackById(id: string): SourceTrack | null {
+    const row = this.db.prepare('SELECT * FROM tracks WHERE id = ?').get(id) as unknown as TrackRow | undefined;
+    return row ? rowToTrack(row) : null;
+  }
+
+  getAlbums(): SourceAlbum[] {
+    const rows = this.db.prepare('SELECT * FROM albums ORDER BY title ASC, artist ASC').all() as unknown as AlbumRow[];
+    return rows.map(rowToAlbum);
+  }
+
+  getAlbumDetail(albumId: string): AlbumDetail | null {
+    const albumRow = this.db.prepare('SELECT * FROM albums WHERE id = ?').get(albumId) as unknown as AlbumRow | undefined;
+    if (!albumRow) return null;
+    const album = rowToAlbum(albumRow);
+    const trackRows = this.db
+      .prepare(
+        `SELECT * FROM tracks
+         WHERE source = ? AND lower(trim(album)) = lower(trim(?))
+           AND lower(trim(COALESCE(NULLIF(album_artist, ''), artist))) = lower(trim(?))
+         ORDER BY disc_number ASC, track_number ASC, title ASC`,
+      )
+      .all(album.source, album.title, album.artist) as unknown as TrackRow[];
+    return { album, tracks: trackRows.map(rowToTrack) };
+  }
+
+  getArtists(): SourceArtist[] {
+    const albumRows = this.db.prepare('SELECT * FROM albums').all() as unknown as AlbumRow[];
+    const trackRows = this.db.prepare('SELECT * FROM tracks').all() as unknown as TrackRow[];
+
+    const byKey = new Map<string, { artist: SourceArtist; albumIds: Set<string> }>();
+
+    for (const t of trackRows) {
+      const name = (t.album_artist || t.artist || 'Unknown Artist').trim();
+      const key = name.toLowerCase();
+      let entry = byKey.get(key);
+      if (!entry) {
+        entry = {
+          artist: {
+            id: stableArtistId(name),
+            name,
+            artworkPath: t.artwork_path,
+            albumCount: 0,
+            trackCount: 0,
+          },
+          albumIds: new Set(),
+        };
+        byKey.set(key, entry);
+      }
+      entry.artist.trackCount += 1;
+      if (!entry.artist.artworkPath && t.artwork_path) entry.artist.artworkPath = t.artwork_path;
+    }
+
+    for (const a of albumRows) {
+      const key = a.artist.trim().toLowerCase();
+      const entry = byKey.get(key);
+      if (entry) {
+        entry.albumIds.add(a.id);
+        entry.artist.albumCount = entry.albumIds.size;
+        if (!entry.artist.artworkPath && a.artwork_path) entry.artist.artworkPath = a.artwork_path;
+      }
+    }
+
+    return [...byKey.values()].map((e) => e.artist).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  getArtistDetail(idOrName: string): ArtistDetail | null {
+    const artists = this.getArtists();
+    const match = artists.find((a) => a.id === idOrName || a.name.toLowerCase() === idOrName.toLowerCase());
+    if (!match) return null;
+
+    const albums = this.db
+      .prepare('SELECT * FROM albums WHERE lower(trim(artist)) = lower(trim(?)) ORDER BY year DESC, title ASC')
+      .all(match.name) as unknown as AlbumRow[];
+
+    const tracks = this.db
+      .prepare(
+        `SELECT * FROM tracks
+         WHERE lower(trim(album_artist)) = lower(trim(?)) OR lower(trim(artist)) = lower(trim(?))
+         ORDER BY album ASC, disc_number ASC, track_number ASC, title ASC`,
+      )
+      .all(match.name, match.name) as unknown as TrackRow[];
+
+    return {
+      artist: match,
+      albums: albums.map(rowToAlbum),
+      tracks: tracks.map(rowToTrack),
+    };
+  }
+
+  searchLibrary(query: string): LibrarySearchResult {
+    const q = query.trim();
+    if (!q) return { tracks: [], albums: [], artists: [] };
+    const like = `%${q}%`;
+
+    const trackRows = this.db
+      .prepare(
+        `SELECT * FROM tracks
+         WHERE title LIKE ? COLLATE NOCASE
+            OR artist LIKE ? COLLATE NOCASE
+            OR album LIKE ? COLLATE NOCASE
+         ORDER BY title ASC
+         LIMIT 100`,
+      )
+      .all(like, like, like) as unknown as TrackRow[];
+
+    const albumRows = this.db
+      .prepare(
+        `SELECT * FROM albums
+         WHERE title LIKE ? COLLATE NOCASE
+            OR artist LIKE ? COLLATE NOCASE
+         ORDER BY title ASC
+         LIMIT 50`,
+      )
+      .all(like, like) as unknown as AlbumRow[];
+
+    const needle = q.toLowerCase();
+    const artists = this.getArtists().filter((a) => a.name.toLowerCase().includes(needle)).slice(0, 50);
+
+    return {
+      tracks: trackRows.map(rowToTrack),
+      albums: albumRows.map(rowToAlbum),
+      artists,
+    };
+  }
+
+  getPlaybackState(): SourcePlaybackState | null {
+    const row = this.db.prepare('SELECT * FROM playback_state WHERE id = 1').get() as unknown as PlaybackStateRow | undefined;
+    if (!row) return null;
+    let queue: SourceTrack[] = [];
+    try {
+      const parsed = JSON.parse(row.queue_json);
+      if (Array.isArray(parsed)) queue = parsed as SourceTrack[];
+    } catch {
+      queue = [];
+    }
+    return {
+      lastTrackId: row.last_track_id,
+      queue,
+      queueIndex: row.queue_index,
+      positionSec: row.position_sec,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  savePlaybackState(state: SourcePlaybackState): void {
+    this.db
+      .prepare(`
+        INSERT INTO playback_state (id, last_track_id, queue_json, queue_index, position_sec, updated_at)
+        VALUES (1, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          last_track_id = excluded.last_track_id,
+          queue_json = excluded.queue_json,
+          queue_index = excluded.queue_index,
+          position_sec = excluded.position_sec,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        state.lastTrackId,
+        JSON.stringify(state.queue),
+        state.queueIndex,
+        state.positionSec,
+        state.updatedAt || Date.now(),
+      );
+  }
+
+  getSourceConfig(id: SourceId): SourceConfigRecord | null {
+    const row = this.db.prepare('SELECT * FROM sources WHERE id = ?').get(id) as unknown as SourceRow | undefined;
+    if (!row) return null;
+    return {
+      id: row.id,
+      name: row.name,
+      enabled: Boolean(row.enabled),
+      configJson: row.config_json,
+      lastScannedAt: row.last_scanned_at,
+    };
+  }
+
+  saveSourceConfig(record: SourceConfigRecord): void {
+    this.db
+      .prepare(`
+        INSERT INTO sources (id, name, enabled, config_json, last_scanned_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          enabled = excluded.enabled,
+          config_json = excluded.config_json,
+          last_scanned_at = excluded.last_scanned_at
+      `)
+      .run(record.id, record.name, record.enabled ? 1 : 0, record.configJson, record.lastScannedAt);
+  }
+
+  listSources(): SourceConfigRecord[] {
+    const rows = this.db.prepare('SELECT * FROM sources ORDER BY id ASC').all() as unknown as SourceRow[];
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      enabled: Boolean(row.enabled),
+      configJson: row.config_json,
+      lastScannedAt: row.last_scanned_at,
+    }));
+  }
+}

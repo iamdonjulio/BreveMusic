@@ -26,6 +26,8 @@ import {
   stopExclusivePlayback,
 } from './exclusiveAudio';
 import { serveUpdates } from './updates';
+import { ARTWORK_SCHEME } from './library/db';
+import { closeLibraryDb, serveLibrary } from './library/ipc';
 
 
 /**
@@ -63,6 +65,10 @@ protocol.registerSchemesAsPrivileged([
   },
   {
     scheme: THUMB_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
+  },
+  {
+    scheme: ARTWORK_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
   },
 ]);
@@ -265,6 +271,8 @@ app.whenReady().then(async () => {
   protocol.handle(THUMB_SCHEME, (request) => handleLocalThumbRequest(request));
   serveBridge();
   await serveDesktopSettings();
+  // Local SQLite library & SourceProvider registry.
+  serveLibrary(() => mainWindow, fromPage);
   // Software updates from TeamBitChord/BitChord-PC's releases (updates.ts).
   serveUpdates(() => mainWindow, fromPage);
 
@@ -400,4 +408,5 @@ app.on('before-quit', () => {
   playbackFlush();
   flushDesktopSettings();
   configFlush();
+  closeLibraryDb();
 });

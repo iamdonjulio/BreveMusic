@@ -39,7 +39,7 @@ if (process.argv.includes('--with-app')) {
 const common = {
   bundle: true,
   sourcemap: true,
-  external: ['electron'],
+  external: ['electron', 'node:sqlite'],
   logLevel: 'info',
   define: {
     __BRIDGE_VERSION__: JSON.stringify(desktopPackage.version),
@@ -55,7 +55,7 @@ await build({
   entryPoints: [`${root}src/main.ts`],
   outfile: `${root}out/main.cjs`,
   platform: 'node',
-  target: 'node22',
+  target: 'node24',
   format: 'cjs',
 });
 

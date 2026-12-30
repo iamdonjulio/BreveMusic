@@ -138,18 +138,25 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
       error?: string;
     }) => ipcRenderer.send('bitchord-playback:tray-rpc-result', result),
   },
-  connect: {
-    snapshot: () => ipcRenderer.invoke('bitchord-connect:snapshot'),
-    set: (change: unknown) => ipcRenderer.invoke('bitchord-connect:set', change),
-    pair: (id: string) => ipcRenderer.invoke('bitchord-connect:pair', id),
-    cancelPairing: () => ipcRenderer.invoke('bitchord-connect:cancel-pairing'),
-    forget: (id: string) => ipcRenderer.invoke('bitchord-connect:forget', id),
-    rescan: () => ipcRenderer.invoke('bitchord-connect:rescan'),
-    send: (id: string, message: unknown) => ipcRenderer.invoke('bitchord-connect:send', id, message),
-    onEvent: (callback: (event: unknown) => void) => {
+  library: {
+    tracks: (limit?: number, offset?: number) => ipcRenderer.invoke('bitchord-library:tracks', limit, offset),
+    track: (id: string) => ipcRenderer.invoke('bitchord-library:track', id),
+    albums: () => ipcRenderer.invoke('bitchord-library:albums'),
+    album: (albumId: string) => ipcRenderer.invoke('bitchord-library:album', albumId),
+    artists: () => ipcRenderer.invoke('bitchord-library:artists'),
+    artist: (idOrName: string) => ipcRenderer.invoke('bitchord-library:artist', idOrName),
+    search: (query: string) => ipcRenderer.invoke('bitchord-library:search', query),
+    playbackGet: () => ipcRenderer.invoke('bitchord-library:playback-get'),
+    playbackSet: (state: unknown) => ipcRenderer.invoke('bitchord-library:playback-set', state),
+    sources: () => ipcRenderer.invoke('bitchord-library:sources'),
+    sourceConfigGet: (id: string) => ipcRenderer.invoke('bitchord-library:source-config-get', id),
+    sourceConfigSet: (record: unknown) => ipcRenderer.invoke('bitchord-library:source-config-set', record),
+    scan: (sourceId: string) => ipcRenderer.invoke('bitchord-library:scan', sourceId),
+    health: (sourceId: string) => ipcRenderer.invoke('bitchord-library:health', sourceId),
+    onScanProgress: (callback: (progress: unknown) => void) => {
       const handler = (_event: unknown, value: unknown) => callback(value);
-      ipcRenderer.on('bitchord-connect:event', handler);
-      return () => ipcRenderer.removeListener('bitchord-connect:event', handler);
+      ipcRenderer.on('bitchord-library:scan-progress', handler);
+      return () => ipcRenderer.removeListener('bitchord-library:scan-progress', handler);
     },
   },
   updates: {

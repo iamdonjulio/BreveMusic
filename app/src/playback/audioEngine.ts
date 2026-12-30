@@ -228,58 +228,76 @@ export class YouTubeEngine {
       clearExclusiveFallbackReason();
 
       const local = await resolveLocalDownload(videoId);
-      if (!local) {
+      const libraryTrack = !local ? await desktop?.library?.track(videoId).catch(() => null) : null;
+
+      if (!local && !libraryTrack?.streamUrl) {
         throw new Error('No audio source configured for this track yet.');
       }
 
-      const wantExclusive = await isExclusiveAudioRequested();
-      if (wantExclusive && local.path) {
-        const res = await startExclusiveForLocal(local.path, startSec, autoplay);
+      const wantExclusive = options.allowExclusive !== false && (await isExclusiveAudioRequested());
+      if (wantExclusive) {
+        const res = local?.path
+          ? await startExclusiveForLocal(local.path, startSec, autoplay)
+          : libraryTrack?.streamUrl
+            ? await desktop?.exclusiveAudio?.start({
+                url: libraryTrack.streamUrl,
+                startSec,
+                paused: !autoplay,
+              })
+            : null;
         if (res?.ok) {
           this.exclusiveActive = true;
           this.exclusivePaused = !autoplay;
           this.exclusiveTimeSec = startSec;
-          this.exclusiveDurationSec = meta?.durationSec ?? 0;
+          this.exclusiveDurationSec = libraryTrack?.duration || meta?.durationSec || 0;
           return {
             videoId,
-            title: meta?.title || 'Track',
-            author: meta?.artist || 'Artist',
-            thumbnails: meta?.artworkUrl ? [{ url: meta.artworkUrl }] : [],
+            title: libraryTrack?.title || meta?.title || 'Track',
+            author: libraryTrack?.artist || meta?.artist || 'Artist',
+            thumbnails: libraryTrack?.artworkPath
+              ? [{ url: libraryTrack.artworkPath }]
+              : meta?.artworkUrl
+                ? [{ url: meta.artworkUrl }]
+                : [],
             durationSec: this.exclusiveDurationSec,
-            format: 'Local',
+            format: libraryTrack?.format || 'Local',
             client: 'WASAPI Exclusive',
             stream: {
-              codec: null,
-              bitrateKbps: null,
-              sampleRateHz: res.state?.outputSampleRateHz ?? null,
-              bitDepth: res.state?.outputBitDepth ?? null,
+              codec: libraryTrack?.format?.toLowerCase() ?? null,
+              bitrateKbps: libraryTrack?.bitrate ?? null,
+              sampleRateHz: res.state?.outputSampleRateHz ?? libraryTrack?.sampleRate ?? null,
+              bitDepth: res.state?.outputBitDepth ?? libraryTrack?.bitDepth ?? null,
               channels: 2,
-              mode: 'local',
+              mode: local ? 'local' : 'direct',
             },
             loudnessDb: null,
           };
         }
       }
 
-      this.audio.src = local.url;
+      this.audio.src = local ? local.url : libraryTrack!.streamUrl;
       if (startSec > 0) this.audio.currentTime = startSec;
       if (autoplay) await this.audio.play();
 
       return {
         videoId,
-        title: meta?.title || 'Track',
-        author: meta?.artist || 'Artist',
-        thumbnails: meta?.artworkUrl ? [{ url: meta.artworkUrl }] : [],
-        durationSec: meta?.durationSec ?? 0,
-        format: 'Local',
-        client: 'Local',
+        title: libraryTrack?.title || meta?.title || 'Track',
+        author: libraryTrack?.artist || meta?.artist || 'Artist',
+        thumbnails: libraryTrack?.artworkPath
+          ? [{ url: libraryTrack.artworkPath }]
+          : meta?.artworkUrl
+            ? [{ url: meta.artworkUrl }]
+            : [],
+        durationSec: libraryTrack?.duration || meta?.durationSec || 0,
+        format: libraryTrack?.format || 'Local',
+        client: libraryTrack ? libraryTrack.source : 'Local',
         stream: {
-          codec: null,
-          bitrateKbps: null,
-          sampleRateHz: null,
-          bitDepth: null,
+          codec: libraryTrack?.format?.toLowerCase() ?? null,
+          bitrateKbps: libraryTrack?.bitrate ?? null,
+          sampleRateHz: libraryTrack?.sampleRate ?? null,
+          bitDepth: libraryTrack?.bitDepth ?? null,
           channels: 2,
-          mode: 'local',
+          mode: local ? 'local' : 'direct',
         },
         loudnessDb: null,
       };

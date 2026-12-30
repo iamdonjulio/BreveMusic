@@ -1,0 +1,27 @@
+import type { ScanProgress, ScanResult, SourceHealth, SourceId, SourceTrack } from './types';
+
+export interface SourceScanContext {
+  onProgress?: (progress: ScanProgress) => void;
+  signal?: AbortSignal;
+}
+
+/**
+ * Unified contract that every music backend (`rclone`, `jellyfin`, etc.) implements
+ * so the library SQLite indexer and UI remain completely source-agnostic.
+ */
+export interface SourceProvider {
+  readonly id: SourceId;
+  readonly name: string;
+
+  /** Crawls the source and returns normalized tracks ready for SQLite indexing. */
+  scan(context?: SourceScanContext): Promise<{ tracks: SourceTrack[]; result: ScanResult }>;
+
+  /** Resolves a playable HTTP/local stream URL for the given track. */
+  getStreamUrl(track: SourceTrack): Promise<string> | string;
+
+  /** Resolves or extracts artwork for the given track (local path, URL, or null). */
+  getArtwork(track: SourceTrack): Promise<string | null> | string | null;
+
+  /** Verifies whether the source backend is reachable and ready. */
+  healthCheck(): Promise<SourceHealth>;
+}

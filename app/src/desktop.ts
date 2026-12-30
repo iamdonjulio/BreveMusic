@@ -1,4 +1,15 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
+import type {
+  ScanProgress,
+  ScanResult,
+  SourceAlbum,
+  SourceArtist,
+  SourceConfigRecord,
+  SourceHealth,
+  SourceId,
+  SourcePlaybackState,
+  SourceTrack,
+} from '@bitchord/shared/sources';
 import type { Track } from '@/data/music/types';
 import type { QueueSource } from '@/playback/queue/timeline';
 import { queryClient } from '@/lib/queryClient';
@@ -268,6 +279,24 @@ interface DesktopApi {
     /** The running version's own release notes (GitHub), for the version number's "What's new". */
     notes?(): Promise<{ version: string; notes: string | null; releaseUrl: string | null } | null>;
     onChange(callback: (snapshot: UpdateSnapshot) => void): () => void;
+  };
+  /** Local SQLite library cache & SourceProvider IPC (desktop/src/library/ipc.ts). */
+  library?: {
+    tracks(limit?: number, offset?: number): Promise<SourceTrack[]>;
+    track(id: string): Promise<SourceTrack | null>;
+    albums(): Promise<SourceAlbum[]>;
+    album(albumId: string): Promise<{ album: SourceAlbum; tracks: SourceTrack[] } | null>;
+    artists(): Promise<SourceArtist[]>;
+    artist(idOrName: string): Promise<{ artist: SourceArtist; albums: SourceAlbum[]; tracks: SourceTrack[] } | null>;
+    search(query: string): Promise<{ tracks: SourceTrack[]; albums: SourceAlbum[]; artists: SourceArtist[] }>;
+    playbackGet(): Promise<SourcePlaybackState | null>;
+    playbackSet(state: SourcePlaybackState): Promise<boolean>;
+    sources(): Promise<SourceConfigRecord[]>;
+    sourceConfigGet(id: SourceId): Promise<SourceConfigRecord | null>;
+    sourceConfigSet(record: SourceConfigRecord): Promise<boolean>;
+    scan(sourceId: SourceId): Promise<ScanResult | null>;
+    health(sourceId: SourceId): Promise<SourceHealth>;
+    onScanProgress(callback: (progress: ScanProgress) => void): () => void;
   };
 }
 

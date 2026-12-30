@@ -8,6 +8,7 @@ import {
 } from '@/data/music/api';
 import { LIKED_MUSIC_PLAYLIST } from '@/data/music/library';
 import type { Track } from '@/data/music/types';
+import { sourceTrackToUiTrack, uiTrackToSourceTrack } from '@/data/music/sourceAdapter';
 import { desktop, type SavedPlayback } from '@/desktop';
 import { artistCredits } from '@/lib/artistCredits';
 import { queryClient } from '@/lib/queryClient';
@@ -236,9 +237,22 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
     if (!playbackApi) return;
 
     let cancelled = false;
-    void playbackApi
-      .get()
-      .then((localSaved) => {
+    void (async () => {
+      try {
+        const sqlState = await desktop?.library?.playbackGet().catch(() => null);
+        if (!cancelled && sqlState?.lastTrackId && sqlState.queue.length > 0 && !userInteractedRef.current && usePlayer.getState().nowPlaying === null) {
+          const idx = Math.min(Math.max(0, sqlState.queueIndex), sqlState.queue.length - 1);
+          const target = sqlState.queue[idx] ?? sqlState.queue.find((t) => t.id === sqlState.lastTrackId) ?? sqlState.queue[0];
+          if (target) {
+            const uiTrack = sourceTrackToUiTrack(target);
+            if (applyRestore({ track: uiTrack, positionSec: sqlState.positionSec, source: RECENT_SOURCE }, false)) {
+              void prefetchRestoredTrack();
+              return;
+            }
+          }
+        }
+
+        const localSaved = await playbackApi.get();
         if (localSaved && !localSavedRef.current) localSavedRef.current = localSaved;
         if (localSaved?.lastYtVideoId && !lastYtVideoRef.current) {
           lastYtVideoRef.current = { accountId: localSaved.accountId, videoId: localSaved.lastYtVideoId };
@@ -259,8 +273,23 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
         ) {
           void prefetchRestoredTrack();
         }
-      })
-      .catch(() => {});
+      } catch {
+        // Ignore restore errors on empty library.
+      }
+    })();
+
+    const pushSqlPlayback = (positionSec: number) => {
+      if (!desktop?.library) return;
+      const state = usePlayer.getState();
+      if (!state.nowPlaying || !state.queue.length) return;
+      void desktop?.library.playbackSet({
+        lastTrackId: state.nowPlaying.videoId,
+        queue: state.queue.map((e) => uiTrackToSourceTrack(e.track)),
+        queueIndex: Math.max(0, state.index),
+        positionSec,
+        updatedAt: Date.now(),
+      });
+    };
 
     const push = () => {
       if (!userInteractedRef.current) return;
@@ -273,6 +302,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
       if (snapshot) {
         localSavedRef.current = snapshot;
         void playbackApi.set(snapshot);
+        pushSqlPlayback(snapshot.positionSec);
       }
     };
     const saveNow = () => {
@@ -286,6 +316,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
       if (snapshot) {
         localSavedRef.current = snapshot;
         playbackApi.saveNow(snapshot);
+        pushSqlPlayback(snapshot.positionSec);
       }
     };
 
