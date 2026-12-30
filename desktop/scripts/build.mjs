@@ -39,7 +39,7 @@ if (process.argv.includes('--with-app')) {
 const common = {
   bundle: true,
   sourcemap: true,
-  external: ['electron', 'node:sqlite'],
+  external: ['electron', 'node:sqlite', 'music-metadata'],
   logLevel: 'info',
   define: {
     __BRIDGE_VERSION__: JSON.stringify(desktopPackage.version),

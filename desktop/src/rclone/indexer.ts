@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
-import { parseBuffer, type IAudioMetadata } from 'music-metadata';
+import type { IAudioMetadata } from 'music-metadata';
 import type { ScanProgress, ScanResult, SourceTrack } from '@bitchord/shared/sources';
 import type { LibraryDatabase } from '../library/db';
 
@@ -81,9 +81,10 @@ export function stableTrackId(sourcePath: string): string {
 
 /**
  * Fallback tag extractor for untagged `.wav`, `.aif`, or folder-organized tracks.
- * Handles layouts like `Artist/Album (2001)/01 - Title.flac` or `Album/01 Title.wav`.
+ * Handles layouts like `Artist/Album (2001)/01 - Title.flac`, `Album/01 Title.wav`,
+ * or single-folder remotes (`remoteFolderHint` used as album when no parent folder exists).
  */
-export function fallbackMetadataFromPath(relativePath: string): FallbackTags {
+export function fallbackMetadataFromPath(relativePath: string, remoteFolderHint?: string): FallbackTags {
   const segments = relativePath.split('/').filter(Boolean);
   const rawFile = segments.pop() ?? relativePath;
   const ext = extname(rawFile);
@@ -98,7 +99,7 @@ export function fallbackMetadataFromPath(relativePath: string): FallbackTags {
     title = trackMatch[2]!.trim();
   }
 
-  let album = 'Unknown Album';
+  let album = remoteFolderHint?.trim() || 'Unknown Album';
   let artist = 'Unknown Artist';
   let year: number | null = null;
 
@@ -240,17 +241,20 @@ export async function parseAudioTrackWithRange(
   db: Pick<LibraryDatabase, 'saveArtwork'>,
   fetchFn: typeof fetch = fetch,
   signal?: AbortSignal,
+  remoteFolderHint?: string,
 ): Promise<SourceTrack> {
   const ext = extname(file.relativePath).toLowerCase();
   const mimeType = mimeForExt(ext);
-  const fallback = fallbackMetadataFromPath(file.relativePath);
+  const fallback = fallbackMetadataFromPath(file.relativePath, remoteFolderHint);
 
   let chunk = await fetchRangeChunk(file.streamUrl, INITIAL_RANGE_BYTES - 1, fetchFn, signal);
   let meta: IAudioMetadata | null = null;
+  const { parseBuffer } = await import('music-metadata');
 
   try {
     meta = await parseBuffer(chunk.bytes, { mimeType, size: chunk.totalSize }, { duration: true, skipCovers: false });
-  } catch {
+  } catch (err) {
+    console.warn(`BitChord rclone indexer: parseBuffer failed for ${file.relativePath}`, err);
     meta = null;
   }
 
@@ -337,6 +341,7 @@ export interface IndexerOptions {
   fetchFn?: typeof fetch;
   onProgress?: (progress: ScanProgress) => void;
   signal?: AbortSignal;
+  remoteFolderHint?: string;
 }
 
 export async function crawlAndIndexRclone({
@@ -345,6 +350,7 @@ export async function crawlAndIndexRclone({
   fetchFn = fetch,
   onProgress,
   signal,
+  remoteFolderHint,
 }: IndexerOptions): Promise<{ tracks: SourceTrack[]; result: ScanResult }> {
   const started = Date.now();
   onProgress?.({
@@ -374,7 +380,7 @@ export async function crawlAndIndexRclone({
         currentPath: file.relativePath,
       });
       try {
-        const track = await parseAudioTrackWithRange(file, db, fetchFn, signal);
+        const track = await parseAudioTrackWithRange(file, db, fetchFn, signal, remoteFolderHint);
         tracks.push(track);
       } catch (error) {
         errors.push(`${file.relativePath}: ${error instanceof Error ? error.message : String(error)}`);

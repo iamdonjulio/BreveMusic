@@ -4,6 +4,12 @@ import { loadRcloneConfig } from './config';
 import { crawlAndIndexRclone } from './indexer';
 import type { RcloneProcessManager } from './process';
 
+function extractRemoteFolderHint(remote: string): string | undefined {
+  const afterColon = remote.includes(':') ? remote.slice(remote.indexOf(':') + 1) : remote;
+  const parts = afterColon.split(/[/\\]+/).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : undefined;
+}
+
 export class RcloneSourceProvider implements SourceProvider {
   readonly id = 'rclone' as const;
   readonly name = 'rclone HTTP';
@@ -15,9 +21,9 @@ export class RcloneSourceProvider implements SourceProvider {
 
   async scan(context?: SourceScanContext) {
     const started = Date.now();
+    const config = loadRcloneConfig(this.db);
     let status = this.processManager.getStatus();
     if (status.state !== 'running' || !status.baseUrl) {
-      const config = loadRcloneConfig(this.db);
       status = await this.processManager.start(config);
     }
 
@@ -47,6 +53,7 @@ export class RcloneSourceProvider implements SourceProvider {
       db: this.db,
       onProgress: context?.onProgress,
       signal: context?.signal,
+      remoteFolderHint: extractRemoteFolderHint(config.remote),
     });
   }
 

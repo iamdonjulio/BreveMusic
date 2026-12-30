@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, net, protocol } from 'electron';
+import { app, BrowserWindow, ipcMain, net, protocol, session } from 'electron';
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -259,6 +259,64 @@ function serveDownloadedCovers(): void {
   });
 }
 
+const LOCAL_AUDIO_MIME_BY_EXT: Record<string, string> = {
+  '.flac': 'audio/flac',
+  '.wav': 'audio/wav',
+  '.aif': 'audio/aiff',
+  '.aiff': 'audio/aiff',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+};
+
+/**
+ * `audio.crossOrigin = 'anonymous'` sends CORS requests to local `rclone serve http`
+ * streams, and Windows `rclone` reports `application/x-flac` instead of `audio/flac`.
+ * Normalize MIME types and add CORS + Range expose headers for loopback HTTP streams.
+ */
+function installLocalStreamHeaderRules(): void {
+  session.defaultSession.webRequest.onHeadersReceived(
+    { urls: ['http://127.0.0.1:*/*'] },
+    (details, callback) => {
+      const headers = { ...details.responseHeaders };
+      let extMime: string | undefined;
+      try {
+        const pathname = new URL(details.url).pathname.toLowerCase();
+        const dot = pathname.lastIndexOf('.');
+        if (dot !== -1) extMime = LOCAL_AUDIO_MIME_BY_EXT[pathname.slice(dot)];
+      } catch {
+        // Ignore malformed URL.
+      }
+
+      for (const key of Object.keys(headers)) {
+        const lower = key.toLowerCase();
+        if (
+          lower === 'access-control-allow-origin' ||
+          lower === 'access-control-allow-methods' ||
+          lower === 'access-control-allow-headers' ||
+          lower === 'access-control-expose-headers'
+        ) {
+          delete headers[key];
+          continue;
+        }
+        if (lower === 'content-type' && extMime) {
+          const val = Array.isArray(headers[key]) ? headers[key][0] : String(headers[key]);
+          if (val && (val.includes('application/x-flac') || val.includes('application/octet-stream'))) {
+            headers[key] = [extMime];
+          }
+        }
+      }
+
+      headers['Access-Control-Allow-Origin'] = ['*'];
+      headers['Access-Control-Allow-Methods'] = ['GET, HEAD, OPTIONS'];
+      headers['Access-Control-Allow-Headers'] = ['Range, Content-Type, Origin'];
+      headers['Access-Control-Expose-Headers'] = ['Content-Range, Content-Length, Accept-Ranges, Content-Type'];
+      callback({ responseHeaders: headers });
+    },
+  );
+}
+
 app.whenReady().then(async () => {
   try {
     ensureAppFolders();
@@ -269,6 +327,7 @@ app.whenReady().then(async () => {
   serveDownloadedCovers();
   protocol.handle(LOCAL_SCHEME, (request) => handleLocalAudioRequest(request));
   protocol.handle(THUMB_SCHEME, (request) => handleLocalThumbRequest(request));
+  installLocalStreamHeaderRules();
   serveBridge();
   await serveDesktopSettings();
   // Local SQLite library & SourceProvider registry.

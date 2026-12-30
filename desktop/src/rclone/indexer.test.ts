@@ -58,6 +58,14 @@ describe('rclone directory crawler & fallback tag parser', () => {
       trackNumber: 2,
       year: null,
     });
+
+    expect(fallbackMetadataFromPath('1. Karale Nin Kai.flac', 'Devadoothan DFLAC')).toEqual({
+      title: 'Karale Nin Kai',
+      artist: 'Unknown Artist',
+      album: 'Devadoothan DFLAC',
+      trackNumber: 1,
+      year: null,
+    });
   });
 
   it('crawls nested directories and indexes WAV headers via HTTP Range requests', async () => {
