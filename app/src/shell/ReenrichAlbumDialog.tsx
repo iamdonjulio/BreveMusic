@@ -1,0 +1,326 @@
+import type { EnrichCandidate } from '@bitchord/shared/sources';
+import { Loader2, Search, Sparkles, X } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { create } from 'zustand';
+import { desktop } from '@/desktop';
+import { queryClient } from '@/lib/queryClient';
+import { usePlayer } from '@/state/player';
+import { toast } from '@/state/toast';
+
+interface ReenrichAlbumTarget {
+  albumId: string;
+  albumTitle: string;
+  albumArtist: string;
+  trackIds: string[];
+}
+
+const useReenrichAlbum = create<{ target: ReenrichAlbumTarget | null }>()(() => ({ target: null }));
+
+export function openReenrichAlbum(target: ReenrichAlbumTarget): void {
+  useReenrichAlbum.setState({ target });
+}
+
+const close = () => useReenrichAlbum.setState({ target: null });
+
+const inputCls =
+  'w-full rounded-lg border border-white/14 bg-white/[0.06] px-2.5 py-1.5 text-[13px] text-white placeholder:text-white/35 focus:border-white/35 focus:outline-none';
+
+function sourceBadgeLabel(source?: EnrichCandidate['source']): string {
+  if (source === 'itunes') return 'iTunes';
+  if (source === 'deezer') return 'Deezer';
+  return 'MB';
+}
+
+function cleanAlbumQuery(raw: string): string {
+  return raw
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\([^)]*(?:rip|flac|wav|mp3|alac|cd\d*|ost|motion picture|soundtrack|16bit|24bit|\d{4})[^)]*\)/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanArtistQuery(raw: string): string {
+  const s = cleanAlbumQuery(raw);
+  return /^(unknown artist|unknown|various artists|acds?)$/i.test(s) ? '' : s;
+}
+
+function ReenrichAlbumCard({ target }: { target: ReenrichAlbumTarget }) {
+  const [albumQuery, setAlbumQuery] = useState(() => cleanAlbumQuery(target.albumTitle));
+  const [artistQuery, setArtistQuery] = useState(() => cleanArtistQuery(target.albumArtist));
+  const [overwriteLocked, setOverwriteLocked] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [applyingId, setApplyingId] = useState<string | null>(null);
+  const [candidates, setCandidates] = useState<EnrichCandidate[]>([]);
+  const [statusLine, setStatusLine] = useState<string | null>(null);
+  const [errorLine, setErrorLine] = useState<string | null>(null);
+
+  const runSearch = useCallback(async (album: string, artist: string) => {
+    if (!desktop?.metadata?.enrich) return;
+    if (!album.trim()) {
+      setStatusLine('Enter an album name to search MusicBrainz.');
+      return;
+    }
+    setSearching(true);
+    setErrorLine(null);
+    setStatusLine('Searching iTunes, Deezer & MusicBrainz…');
+    try {
+      const res = await desktop.metadata.enrich({
+        title: '',
+        album: album.trim(),
+        artist: artist.trim(),
+        needArtwork: false,
+        needLyrics: false,
+      });
+      setCandidates(res.candidates ?? []);
+      setStatusLine(res.statusMessage);
+      if (res.error) setErrorLine(res.error);
+    } catch (err) {
+      setErrorLine(err instanceof Error ? err.message : String(err));
+      setStatusLine(null);
+    } finally {
+      setSearching(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void runSearch(cleanAlbumQuery(target.albumTitle), cleanArtistQuery(target.albumArtist));
+  }, [target, runSearch]);
+
+  const onApplyCandidate = async (cand: EnrichCandidate) => {
+    if (!desktop?.metadata?.saveAlbum || applyingId) return;
+    setApplyingId(cand.id);
+    setErrorLine(null);
+    setStatusLine(`Applying “${cand.title}” and fetching cover art…`);
+    try {
+      let artworkDataUrl: string | null = null;
+      if (desktop.metadata.enrich) {
+        const artRes = await desktop.metadata.enrich({
+          title: '',
+          album: cand.title,
+          artist: cand.artist ?? '',
+          releaseId: !cand.source || cand.source === 'musicbrainz' ? cand.id : null,
+          artworkUrl: cand.highResArtworkUrl ?? cand.artworkUrl,
+          needArtwork: true,
+          needLyrics: false,
+        });
+        artworkDataUrl = artRes.fields.artworkDataUrl ?? null;
+      }
+
+      const yearNum = cand.year ? Number.parseInt(cand.year, 10) : null;
+      const result = await desktop.metadata.saveAlbum({
+        albumId: target.albumId,
+        trackIds: target.trackIds,
+        album: cand.title,
+        albumArtist: cand.artist || artistQuery.trim() || null,
+        artist: cand.artist || null,
+        year: Number.isFinite(yearNum) && yearNum! > 0 ? yearNum : null,
+        label: cand.label || null,
+        releaseMbid: cand.id,
+        artworkDataUrl,
+        overwriteLocked,
+      });
+
+      const updatedById = new Map(result.tracks.map((t) => [t.id, t]));
+      usePlayer.setState((state) => {
+        const playingUpdate = state.nowPlaying ? updatedById.get(state.nowPlaying.videoId) : undefined;
+        const nextNowPlaying = playingUpdate
+          ? {
+              ...state.nowPlaying!,
+              title: playingUpdate.title,
+              artist: playingUpdate.artist,
+              artworkUrl: playingUpdate.artworkPath ?? state.nowPlaying!.artworkUrl,
+            }
+          : state.nowPlaying;
+        const nextQueue = state.queue.map((item) => {
+          const u = updatedById.get(item.track.videoId);
+          if (!u) return item;
+          return {
+            ...item,
+            track: {
+              ...item.track,
+              album: u.album ? { name: u.album, id: target.albumId } : item.track.album,
+              artists: u.artist ? [{ name: u.artist, id: null }] : item.track.artists,
+              thumbnail: u.artworkPath ?? item.track.thumbnail,
+            },
+          };
+        });
+        return { nowPlaying: nextNowPlaying, queue: nextQueue };
+      });
+
+      await queryClient.invalidateQueries({ queryKey: ['music'] });
+      const skippedNote =
+        result.skippedLockedCount > 0 ? ` (${result.skippedLockedCount} locked skipped)` : '';
+      toast(
+        `Updated ${result.updatedCount} track${result.updatedCount === 1 ? '' : 's'}${skippedNote} · syncing file tags in background`,
+      );
+      close();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorLine(msg);
+      toast(msg);
+    } finally {
+      setApplyingId(null);
+    }
+  };
+
+  return (
+    <div
+      className="relative flex w-[min(540px,calc(100vw-32px))] animate-zoom flex-col overflow-hidden rounded-2xl border border-white/22 bg-[rgba(24,24,28,0.86)] text-white shadow-[inset_0_0.5px_0_rgba(255,255,255,0.35),0_24px_64px_rgba(0,0,0,0.58)] [backdrop-filter:blur(28px)_saturate(180%)]"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="reenrich-album-title"
+    >
+      <div className="flex items-center justify-between border-b border-white/12 px-5 py-3.5">
+        <div className="flex items-center gap-2">
+          <Sparkles size={16} className="text-white/80" />
+          <div>
+            <h2 id="reenrich-album-title" className="text-[17px] leading-[22px] font-bold tracking-[-0.01em]">
+              Re-enrich Album
+            </h2>
+            <p className="text-[12px] text-white/55">
+              Apply release metadata & cover to {target.trackIds.length} tracks
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="grid size-7 place-items-center rounded-full text-white/70 hover:bg-white/12 hover:text-white"
+          aria-label="Close"
+          onClick={close}
+        >
+          <X size={16} />
+        </button>
+      </div>
+
+      <div className="space-y-3 px-5 py-4">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-white/55">Album</label>
+            <input
+              className={inputCls}
+              value={albumQuery}
+              onChange={(e) => setAlbumQuery(e.target.value)}
+              placeholder="Album title…"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void runSearch(albumQuery, artistQuery);
+                }
+              }}
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-white/55">Album Artist</label>
+            <div className="flex items-center gap-2">
+              <input
+                className={inputCls}
+                value={artistQuery}
+                onChange={(e) => setArtistQuery(e.target.value)}
+                placeholder="Artist (optional)…"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void runSearch(albumQuery, artistQuery);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-white/16 bg-white/12 px-3 text-[12px] font-medium text-white hover:bg-white/20 disabled:opacity-50"
+                onClick={() => void runSearch(albumQuery, artistQuery)}
+                disabled={searching || Boolean(applyingId)}
+              >
+                {searching ? <Loader2 size={13} className="animate-spin" /> : <Search size={13} />}
+                Search
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <label className="flex cursor-pointer items-center gap-2 text-[12px] text-white/75 select-none">
+          <input
+            type="checkbox"
+            checked={overwriteLocked}
+            onChange={(e) => setOverwriteLocked(e.target.checked)}
+            className="size-3.5 rounded accent-white"
+          />
+          Overwrite manually locked tracks
+        </label>
+
+        {statusLine && (
+          <div className="rounded-lg border border-white/12 bg-white/[0.06] px-3 py-1.5 text-[12px] text-white/85">
+            {statusLine}
+          </div>
+        )}
+        {errorLine && (
+          <div className="rounded-lg border border-red-400/30 bg-red-500/15 px-3 py-1.5 text-[12px] text-red-200">
+            {errorLine}
+          </div>
+        )}
+
+        <div className="max-h-64 space-y-1 overflow-y-auto rounded-xl border border-white/12 bg-white/[0.04] p-2 [scrollbar-width:thin]">
+          {candidates.length === 0 && !searching && (
+            <p className="py-6 text-center text-[12px] text-white/45">No release candidates yet</p>
+          )}
+          {candidates.map((cand) => (
+            <button
+              key={cand.id}
+              type="button"
+              disabled={Boolean(applyingId)}
+              onClick={() => void onApplyCandidate(cand)}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-start transition-colors hover:bg-white/10 disabled:opacity-50"
+            >
+              <div className="size-10 shrink-0 overflow-hidden rounded-md bg-white/10">
+                {cand.artworkUrl ? (
+                  <img src={cand.artworkUrl} alt="" className="size-full object-cover" loading="lazy" />
+                ) : null}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[13px] font-medium text-white">{cand.title}</div>
+                <div className="truncate text-[11px] text-white/55">
+                  {[cand.artist, cand.year, cand.format, cand.label].filter(Boolean).join(' · ')}
+                </div>
+              </div>
+              {applyingId === cand.id ? (
+                <Loader2 size={14} className="shrink-0 animate-spin text-white/75" />
+              ) : (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="rounded bg-white/12 px-1.5 py-0.5 text-[10px] font-medium text-white/80">
+                    {sourceBadgeLabel(cand.source)}
+                  </span>
+                  <span className="font-mono text-[10px] text-white/35">{cand.id.replace(/^(itunes|deezer):/, '').slice(0, 8)}</span>
+                </div>
+              )}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ReenrichAlbumDialog() {
+  const target = useReenrichAlbum((s) => s.target);
+
+  useEffect(() => {
+    if (!target) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [target]);
+
+  if (!target) return null;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-(--z-modal) grid place-items-center bg-black/55 p-4 [backdrop-filter:blur(4px)]"
+      onClick={(e) => e.target === e.currentTarget && close()}
+    >
+      <ReenrichAlbumCard target={target} />
+    </div>,
+    document.body,
+  );
+}

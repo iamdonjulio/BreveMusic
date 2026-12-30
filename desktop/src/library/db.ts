@@ -11,6 +11,7 @@ import type {
   SourceConfigRecord,
   SourceId,
   SourcePlaybackState,
+  SourcePlaylist,
   SourceTrack,
 } from '@bitchord/shared/sources';
 
@@ -59,6 +60,7 @@ interface TrackRow {
   isrc: string | null;
   lyrics: string | null;
   metadata_locked: number;
+  tag_sync_status: string | null;
   custom_cover_path: string | null;
 }
 
@@ -125,6 +127,7 @@ function rowToTrack(row: TrackRow): SourceTrack {
     isrc: row.isrc ?? null,
     lyrics: row.lyrics ?? null,
     metadataLocked: Boolean(row.metadata_locked),
+    tagSyncStatus: (row.tag_sync_status as SourceTrack['tagSyncStatus']) ?? null,
     customCoverPath: row.custom_cover_path ?? null,
   };
 }
@@ -234,6 +237,32 @@ export class LibraryDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_downloads_status ON downloads(status);
+
+      CREATE TABLE IF NOT EXISTS playlists (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        description TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS playlist_tracks (
+        playlist_id TEXT NOT NULL,
+        track_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        added_at INTEGER NOT NULL,
+        PRIMARY KEY (playlist_id, track_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS recently_played (
+        track_id TEXT PRIMARY KEY,
+        played_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS liked_songs (
+        track_id TEXT PRIMARY KEY,
+        liked_at INTEGER NOT NULL
+      );
     `);
 
     const cols = this.db.prepare('PRAGMA table_info(tracks)').all() as unknown as Array<{ name: string }>;
@@ -246,6 +275,7 @@ export class LibraryDatabase {
       ['isrc', 'TEXT'],
       ['lyrics', 'TEXT'],
       ['metadata_locked', 'INTEGER NOT NULL DEFAULT 0'],
+      ['tag_sync_status', 'TEXT'],
       ['custom_cover_path', 'TEXT'],
     ];
     for (const [col, def] of additions) {
@@ -384,24 +414,25 @@ export class LibraryDatabase {
         id, title, artist, album, album_artist, track_number, disc_number, year,
         duration, format, bitrate, sample_rate, bit_depth, artwork_path,
         stream_url, source, source_path, size, modified_at,
-        genre, label, copyright, isrc, lyrics, metadata_locked, custom_cover_path
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        genre, label, copyright, isrc, lyrics, metadata_locked, tag_sync_status, custom_cover_path
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
-        title = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.title ELSE excluded.title END,
-        artist = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.artist ELSE excluded.artist END,
-        album = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.album ELSE excluded.album END,
-        album_artist = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.album_artist ELSE excluded.album_artist END,
-        track_number = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.track_number ELSE excluded.track_number END,
-        disc_number = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.disc_number ELSE excluded.disc_number END,
-        year = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.year ELSE excluded.year END,
-        genre = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.genre ELSE excluded.genre END,
-        label = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.label ELSE excluded.label END,
-        copyright = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.copyright ELSE excluded.copyright END,
-        isrc = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.isrc ELSE excluded.isrc END,
-        lyrics = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.lyrics ELSE excluded.lyrics END,
-        artwork_path = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.artwork_path ELSE excluded.artwork_path END,
-        custom_cover_path = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.custom_cover_path ELSE excluded.custom_cover_path END,
+        title = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.title ELSE excluded.title END,
+        artist = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.artist ELSE excluded.artist END,
+        album = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.album ELSE excluded.album END,
+        album_artist = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.album_artist ELSE excluded.album_artist END,
+        track_number = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.track_number ELSE excluded.track_number END,
+        disc_number = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.disc_number ELSE excluded.disc_number END,
+        year = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.year ELSE excluded.year END,
+        genre = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.genre ELSE excluded.genre END,
+        label = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.label ELSE excluded.label END,
+        copyright = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.copyright ELSE excluded.copyright END,
+        isrc = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.isrc ELSE excluded.isrc END,
+        lyrics = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.lyrics ELSE excluded.lyrics END,
+        artwork_path = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.artwork_path ELSE excluded.artwork_path END,
+        custom_cover_path = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.custom_cover_path ELSE excluded.custom_cover_path END,
         metadata_locked = CASE WHEN tracks.metadata_locked = 1 OR excluded.metadata_locked = 1 THEN 1 ELSE 0 END,
+        tag_sync_status = CASE WHEN excluded.metadata_locked = 1 THEN excluded.tag_sync_status ELSE tracks.tag_sync_status END,
         duration = excluded.duration,
         format = excluded.format,
         bitrate = excluded.bitrate,
@@ -441,8 +472,24 @@ export class LibraryDatabase {
         t.isrc ?? null,
         t.lyrics ?? null,
         t.metadataLocked ? 1 : 0,
+        t.tagSyncStatus ?? null,
         t.customCoverPath ?? null,
       );
+    }
+  }
+
+  setTagSyncStatus(
+    trackId: string,
+    status: NonNullable<SourceTrack['tagSyncStatus']>,
+    size?: number | null,
+    modifiedAt?: number | null,
+  ): void {
+    if (size != null && modifiedAt != null) {
+      this.db
+        .prepare('UPDATE tracks SET tag_sync_status = ?, size = ?, modified_at = ? WHERE id = ?')
+        .run(status, size, modifiedAt, trackId);
+    } else {
+      this.db.prepare('UPDATE tracks SET tag_sync_status = ? WHERE id = ?').run(status, trackId);
     }
   }
 
@@ -513,7 +560,11 @@ export class LibraryDatabase {
   }
 
   getAlbumDetail(albumId: string): AlbumDetail | null {
-    const albumRow = this.db.prepare('SELECT * FROM albums WHERE id = ?').get(albumId) as unknown as AlbumRow | undefined;
+    const albumRow =
+      (this.db.prepare('SELECT * FROM albums WHERE id = ?').get(albumId) as unknown as AlbumRow | undefined) ??
+      (this.db
+        .prepare('SELECT * FROM albums WHERE lower(trim(title)) = lower(trim(?)) LIMIT 1')
+        .get(albumId) as unknown as AlbumRow | undefined);
     if (!albumRow) return null;
     const album = rowToAlbum(albumRow);
     const trackRows = this.db
@@ -569,8 +620,43 @@ export class LibraryDatabase {
 
   getArtistDetail(idOrName: string): ArtistDetail | null {
     const artists = this.getArtists();
-    const match = artists.find((a) => a.id === idOrName || a.name.toLowerCase() === idOrName.toLowerCase());
-    if (!match) return null;
+    let match = artists.find((a) => a.id === idOrName || a.name.toLowerCase() === idOrName.trim().toLowerCase());
+    if (!match) {
+      const needle = idOrName.trim().toLowerCase();
+      if (!needle) return null;
+      const trackMatches = this.db
+        .prepare(
+          `SELECT * FROM tracks
+           WHERE lower(trim(album_artist)) = ? OR lower(trim(artist)) = ?
+           ORDER BY album ASC, disc_number ASC, track_number ASC, title ASC`,
+        )
+        .all(needle, needle) as unknown as TrackRow[];
+      if (trackMatches.length === 0) return null;
+      const displayName = trackMatches[0]!.artist.trim() || idOrName.trim();
+      const albumSet = new Set(trackMatches.map((t) => t.album.trim()).filter(Boolean));
+      match = {
+        id: stableArtistId(displayName),
+        name: displayName,
+        artworkPath: trackMatches.find((t) => t.custom_cover_path || t.artwork_path)?.custom_cover_path ??
+          trackMatches.find((t) => t.artwork_path)?.artwork_path ??
+          null,
+        albumCount: albumSet.size,
+        trackCount: trackMatches.length,
+      };
+      const albums = this.db
+        .prepare(
+          `SELECT DISTINCT a.* FROM albums a
+           JOIN tracks t ON t.source = a.source AND lower(trim(t.album)) = lower(trim(a.title))
+           WHERE lower(trim(t.album_artist)) = ? OR lower(trim(t.artist)) = ?
+           ORDER BY a.year DESC, a.title ASC`,
+        )
+        .all(needle, needle) as unknown as AlbumRow[];
+      return {
+        artist: match,
+        albums: albums.map(rowToAlbum),
+        tracks: trackMatches.map(rowToTrack),
+      };
+    }
 
     const albums = this.db
       .prepare('SELECT * FROM albums WHERE lower(trim(artist)) = lower(trim(?)) ORDER BY year DESC, title ASC')
@@ -843,5 +929,239 @@ export class LibraryDatabase {
     const rec = this.getDownload(trackId);
     if (!rec || rec.status !== 'completed' || !rec.localPath) return null;
     return existsSync(rec.localPath) ? rec.localPath : null;
+  }
+
+  // ---- Liked Songs & Local Playlists -------------------------------------------
+
+  isTrackLiked(trackId: string): boolean {
+    if (!trackId) return false;
+    const row = this.db.prepare('SELECT 1 FROM liked_songs WHERE track_id = ?').get(trackId);
+    return Boolean(row);
+  }
+
+  setTrackLiked(trackId: string, liked: boolean): boolean {
+    if (!trackId) return false;
+    if (liked) {
+      this.db
+        .prepare(
+          `INSERT INTO liked_songs (track_id, liked_at) VALUES (?, ?)
+           ON CONFLICT(track_id) DO UPDATE SET liked_at = excluded.liked_at`,
+        )
+        .run(trackId, Date.now());
+      return true;
+    }
+    this.db.prepare('DELETE FROM liked_songs WHERE track_id = ?').run(trackId);
+    return false;
+  }
+
+  getLikedTrackIds(): string[] {
+    const rows = this.db
+      .prepare('SELECT track_id FROM liked_songs ORDER BY liked_at DESC')
+      .all() as unknown as Array<{ track_id: string }>;
+    return rows.map((r) => r.track_id);
+  }
+
+  getLikedTracks(): SourceTrack[] {
+    const rows = this.db
+      .prepare(
+        `SELECT t.* FROM liked_songs l
+         JOIN tracks t ON t.id = l.track_id
+         ORDER BY l.liked_at DESC`,
+      )
+      .all() as unknown as TrackRow[];
+    return rows.map(rowToTrack);
+  }
+
+  getLikedPlaylist(): SourcePlaylist | null {
+    const row = this.db
+      .prepare(
+        `SELECT
+           COUNT(t.id) as track_count,
+           COALESCE(SUM(t.duration), 0) as duration,
+           MIN(l.liked_at) as created_at,
+           MAX(l.liked_at) as updated_at,
+           (SELECT COALESCE(t2.custom_cover_path, t2.artwork_path)
+            FROM liked_songs l2
+            JOIN tracks t2 ON t2.id = l2.track_id
+            WHERE COALESCE(t2.custom_cover_path, t2.artwork_path) IS NOT NULL
+            ORDER BY l2.liked_at DESC LIMIT 1) as artwork_path
+         FROM liked_songs l
+         JOIN tracks t ON t.id = l.track_id`,
+      )
+      .get() as
+      | {
+          track_count: number;
+          duration: number;
+          created_at: number | null;
+          updated_at: number | null;
+          artwork_path: string | null;
+        }
+      | undefined;
+
+    const count = Number(row?.track_count ?? 0);
+    if (count === 0) return null;
+    const now = Date.now();
+    return {
+      id: 'LM',
+      title: 'Liked Songs',
+      description: 'Songs you have liked',
+      artworkPath: row?.artwork_path ?? null,
+      trackCount: count,
+      duration: Number(row?.duration ?? 0),
+      createdAt: Number(row?.created_at ?? now),
+      updatedAt: Number(row?.updated_at ?? now),
+    };
+  }
+
+  listPlaylists(): SourcePlaylist[] {
+    const rows = this.db
+      .prepare(
+        `SELECT
+           p.id, p.title, p.description, p.created_at, p.updated_at,
+           COUNT(pt.track_id) as track_count,
+           COALESCE(SUM(t.duration), 0) as duration,
+           (SELECT COALESCE(t2.custom_cover_path, t2.artwork_path)
+            FROM playlist_tracks pt2
+            JOIN tracks t2 ON t2.id = pt2.track_id
+            WHERE pt2.playlist_id = p.id AND COALESCE(t2.custom_cover_path, t2.artwork_path) IS NOT NULL
+            ORDER BY pt2.position ASC LIMIT 1) as artwork_path
+         FROM playlists p
+         LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
+         LEFT JOIN tracks t ON t.id = pt.track_id
+         GROUP BY p.id
+         ORDER BY p.updated_at DESC, p.title COLLATE NOCASE ASC`,
+      )
+      .all() as unknown as Array<{
+      id: string;
+      title: string;
+      description: string | null;
+      created_at: number;
+      updated_at: number;
+      track_count: number;
+      duration: number;
+      artwork_path: string | null;
+    }>;
+
+    const userPlaylists: SourcePlaylist[] = rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      description: r.description ?? null,
+      artworkPath: r.artwork_path ?? null,
+      trackCount: Number(r.track_count ?? 0),
+      duration: Number(r.duration ?? 0),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+    const liked = this.getLikedPlaylist();
+    return liked ? [liked, ...userPlaylists] : userPlaylists;
+  }
+
+  getPlaylistDetail(id: string): { playlist: SourcePlaylist; tracks: SourceTrack[] } | null {
+    if (id === 'LM' || id === 'VLLM') {
+      const playlist = this.getLikedPlaylist();
+      if (!playlist) return null;
+      return { playlist, tracks: this.getLikedTracks() };
+    }
+    const playlist = this.listPlaylists().find((p) => p.id === id);
+    if (!playlist) return null;
+    const rows = this.db
+      .prepare(
+        `SELECT t.* FROM playlist_tracks pt
+         JOIN tracks t ON t.id = pt.track_id
+         WHERE pt.playlist_id = ?
+         ORDER BY pt.position ASC, pt.added_at ASC`,
+      )
+      .all(id) as unknown as TrackRow[];
+    return { playlist, tracks: rows.map(rowToTrack) };
+  }
+
+  createPlaylist(title: string, trackIds: string[] = [], description = ''): SourcePlaylist {
+    const clean = title.trim() || 'Untitled Playlist';
+    const now = Date.now();
+    const id = `pl_${createHash('sha1').update(`${clean}:${now}:${Math.random()}`).digest('hex').slice(0, 12)}`;
+    this.db
+      .prepare('INSERT INTO playlists (id, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run(id, clean, description.trim() || null, now, now);
+    if (trackIds.length > 0) {
+      this.addToPlaylist(id, trackIds);
+    }
+    return this.listPlaylists().find((p) => p.id === id)!;
+  }
+
+  addToPlaylist(playlistId: string, trackIds: string[]): void {
+    if (!trackIds.length) return;
+    if (playlistId === 'LM' || playlistId === 'VLLM') {
+      for (const trackId of trackIds) {
+        if (trackId) this.setTrackLiked(trackId, true);
+      }
+      return;
+    }
+    const now = Date.now();
+    const maxRow = this.db
+      .prepare('SELECT COALESCE(MAX(position), -1) as max_pos FROM playlist_tracks WHERE playlist_id = ?')
+      .get(playlistId) as { max_pos: number } | undefined;
+    let pos = (maxRow?.max_pos ?? -1) + 1;
+
+    const stmt = this.db.prepare(
+      `INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?)`,
+    );
+    this.db.exec('BEGIN');
+    try {
+      for (const trackId of trackIds) {
+        if (!trackId) continue;
+        stmt.run(playlistId, trackId, pos++, now);
+      }
+      this.db.prepare('UPDATE playlists SET updated_at = ? WHERE id = ?').run(now, playlistId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  removeFromPlaylist(playlistId: string, trackId: string): boolean {
+    if (playlistId === 'LM' || playlistId === 'VLLM') {
+      this.setTrackLiked(trackId, false);
+      return true;
+    }
+    const info = this.db
+      .prepare('DELETE FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?')
+      .run(playlistId, trackId);
+    if (Number(info.changes ?? 0) > 0) {
+      this.db.prepare('UPDATE playlists SET updated_at = ? WHERE id = ?').run(Date.now(), playlistId);
+      return true;
+    }
+    return false;
+  }
+
+  deletePlaylist(playlistId: string): boolean {
+    if (playlistId === 'LM' || playlistId === 'VLLM') return false;
+    this.db.prepare('DELETE FROM playlist_tracks WHERE playlist_id = ?').run(playlistId);
+    const info = this.db.prepare('DELETE FROM playlists WHERE id = ?').run(playlistId);
+    return Number(info.changes ?? 0) > 0;
+  }
+
+  // ---- Recently Played ---------------------------------------------------------
+
+  recordPlay(trackId: string): void {
+    if (!trackId) return;
+    this.db
+      .prepare(
+        `INSERT INTO recently_played (track_id, played_at) VALUES (?, ?)
+         ON CONFLICT(track_id) DO UPDATE SET played_at = excluded.played_at`,
+      )
+      .run(trackId, Date.now());
+  }
+
+  getRecentlyPlayed(limit = 30): SourceTrack[] {
+    const rows = this.db
+      .prepare(
+        `SELECT t.* FROM recently_played rp
+         JOIN tracks t ON t.id = rp.track_id
+         ORDER BY rp.played_at DESC
+         LIMIT ?`,
+      )
+      .all(Math.max(1, limit)) as unknown as TrackRow[];
+    return rows.map(rowToTrack);
   }
 }

@@ -1,6 +1,6 @@
 import { app, shell } from 'electron';
 import { spawn } from 'node:child_process';
-import { createWriteStream, existsSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync } from 'node:fs';
 import { mkdir, rename, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import {
@@ -10,7 +10,7 @@ import {
   type SourceTrack,
 } from '@bitchord/shared/sources';
 import type { LibraryDatabase } from '../library/db';
-import { logError } from '../logging/logger';
+import { logError, logInfo, logWarn } from '../logging/logger';
 import { getRcloneSource, resolveEffectiveRcloneConfig } from '../rclone/config';
 import { detectDefaultRclonePath } from '../rclone/config';
 
@@ -18,11 +18,33 @@ export const DOWNLOADS_DIR_SETTING_KEY = 'downloads.dir';
 export const MAX_CONCURRENT_DOWNLOADS = 2;
 
 export function getDefaultDownloadsDir(): string {
+  const candidates: string[] = [];
   try {
-    return join(app.getPath('music'), 'Breve Music');
+    candidates.push(join(app.getPath('music'), 'Breve Music'));
   } catch {
-    return join(process.cwd(), 'Breve Music Downloads');
+    // Ignore when Electron app isn't initialized (e.g. unit tests).
   }
+  try {
+    candidates.push(join(app.getPath('downloads'), 'Breve Music'));
+  } catch {
+    // Ignore.
+  }
+  try {
+    candidates.push(join(app.getPath('userData'), 'downloads'));
+  } catch {
+    // Ignore.
+  }
+  candidates.push(join(process.cwd(), 'Breve Music Downloads'));
+
+  for (const dir of candidates) {
+    try {
+      mkdirSync(dir, { recursive: true });
+      return dir;
+    } catch (err) {
+      logWarn('downloads', `Cannot use downloads dir "${dir}": ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return candidates[candidates.length - 1]!;
 }
 
 /** Sanitizes a single folder or filename segment for Windows/macOS/Linux filesystems. */
@@ -54,6 +76,7 @@ export interface DownloadManagerOptions {
   fetchFn?: typeof fetch;
   spawnFn?: typeof spawn;
   defaultDir?: string;
+  resolveStreamUrl?: (track: SourceTrack) => Promise<string | null> | string | null;
 }
 
 export class CloudDownloadManager {
@@ -61,6 +84,7 @@ export class CloudDownloadManager {
   private readonly fetchFn: typeof fetch;
   private readonly spawnFn: typeof spawn;
   private readonly defaultDir: string;
+  private readonly resolveStreamUrl?: (track: SourceTrack) => Promise<string | null> | string | null;
   private readonly queue: string[] = [];
   private readonly active = new Map<string, AbortController>();
   private readonly listeners = new Set<(items: DownloadListItem[]) => void>();
@@ -70,11 +94,23 @@ export class CloudDownloadManager {
     this.fetchFn = options.fetchFn ?? fetch;
     this.spawnFn = options.spawnFn ?? spawn;
     this.defaultDir = options.defaultDir ?? getDefaultDownloadsDir();
+    this.resolveStreamUrl = options.resolveStreamUrl;
   }
 
   getDownloadsDir(): string {
     const saved = this.db.getSetting<string>(DOWNLOADS_DIR_SETTING_KEY);
-    return typeof saved === 'string' && saved.trim() ? saved.trim() : this.defaultDir;
+    if (typeof saved === 'string' && saved.trim()) {
+      try {
+        mkdirSync(saved.trim(), { recursive: true });
+        return saved.trim();
+      } catch (err) {
+        logWarn(
+          'downloads',
+          `Saved downloads dir "${saved.trim()}" is not writable (${err instanceof Error ? err.message : String(err)}), using default`,
+        );
+      }
+    }
+    return this.defaultDir;
   }
 
   setDownloadsDir(dir: string): string {
@@ -114,7 +150,14 @@ export class CloudDownloadManager {
 
   queueTrack(trackId: string): DownloadRecord | null {
     const track = this.db.getTrackById(trackId);
-    if (!track || track.source === 'local') return null;
+    if (!track) {
+      logWarn('downloads', `queueTrack skipped: track ${trackId} not found in SQLite`);
+      return null;
+    }
+    if (track.source === 'local') {
+      logWarn('downloads', `queueTrack skipped: track ${trackId} is already a local folder file`);
+      return null;
+    }
 
     const existing = this.db.getDownload(trackId);
     if (existing && existing.status === 'completed' && existsSync(existing.localPath)) {
@@ -125,6 +168,7 @@ export class CloudDownloadManager {
     }
 
     const targetPath = buildDownloadTargetPath(this.getDownloadsDir(), track);
+    logInfo('downloads', `Queued ${track.sourcePath} -> ${targetPath}`);
     const record: DownloadRecord = {
       trackId,
       remoteSourceId: track.source,
@@ -281,12 +325,17 @@ export class CloudDownloadManager {
     signal: AbortSignal,
     onProgress: (bytes: number, total: number) => void,
   ): Promise<number> {
+    const liveUrl = (await this.resolveStreamUrl?.(track)) ?? track.streamUrl;
+
     // Prefer HTTP stream from rclone serve http if it's an HTTP URL so progress is byte-accurate;
     // fall back to `rclone copyto` when streamUrl isn't HTTP or HTTP fails.
-    if (/^https?:\/\//i.test(track.streamUrl)) {
+    if (/^https?:\/\//i.test(liveUrl)) {
       try {
-        return await this.downloadViaHttp(track.streamUrl, partPath, knownTotal, signal, onProgress);
+        logInfo('downloads', `Downloading via HTTP: ${liveUrl} -> ${partPath}`);
+        return await this.downloadViaHttp(liveUrl, partPath, knownTotal, signal, onProgress);
       } catch (httpErr) {
+        const msg = httpErr instanceof Error ? httpErr.message : String(httpErr);
+        logWarn('downloads', `HTTP download failed for ${track.sourcePath} (${msg}), trying rclone copyto`);
         if (signal.aborted || !isRcloneSourceId(track.source)) throw httpErr;
       }
     }
@@ -362,6 +411,7 @@ export class CloudDownloadManager {
     if (effective.configPath) {
       args.push('--config', effective.configPath);
     }
+    logInfo('downloads', `Running rclone copyto: ${binary} ${args.join(' ')}`);
 
     await new Promise<void>((resolve, reject) => {
       if (signal.aborted) {

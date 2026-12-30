@@ -103,7 +103,7 @@ export function LyricsSettings({ onClose }: { onClose: () => void }) {
     >
       <div
         ref={cardRef}
-        className="flex max-h-[min(720px,calc(100vh-48px))] w-[min(540px,calc(100vw-32px))] flex-col rounded-[20px] border-[0.5px] border-vibrant-divider bg-page shadow-[0_24px_64px_var(--dialogShadowColor)]"
+        className="flex max-h-[min(720px,calc(100vh-48px))] w-[min(540px,calc(100vw-32px))] flex-col rounded-2xl border-[0.5px] border-vibrant-divider bg-page shadow-[0_24px_64px_var(--dialogShadowColor)]"
         role="dialog"
         aria-modal="true"
         aria-label="Lyric settings"

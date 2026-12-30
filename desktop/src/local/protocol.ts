@@ -3,6 +3,7 @@ import { extname, normalize, sep } from 'node:path';
 import { serveRangeRequest, type ResolvedLocalAudio } from '../downloads';
 import type { LibraryDatabase } from '../library/db';
 import { mimeForAudioExt } from '../library/metadata';
+import { logWarn } from '../logging/logger';
 import { loadLocalConfig, type LocalFolderEntry } from './config';
 
 function canonicalPrefix(p: string): string {
@@ -38,16 +39,26 @@ export async function resolveLocalSourceTrack(
         sizeBytes: dlInfo.size,
       };
     }
+    logWarn('protocol', `Completed download missing on disk for ${trackId}: ${downloadedPath}`);
   }
 
   const track = db.getTrackById(trackId);
-  if (!track || track.source !== 'local' || !track.sourcePath) return null;
+  if (!track || track.source !== 'local' || !track.sourcePath) {
+    logWarn('protocol', `Local source track not resolvable for ${trackId}`);
+    return null;
+  }
 
   const config = loadLocalConfig(db as LibraryDatabase);
-  if (!isPathInsideFolders(track.sourcePath, config.folders)) return null;
+  if (!isPathInsideFolders(track.sourcePath, config.folders)) {
+    logWarn('protocol', `Refused local track outside configured folders: ${track.sourcePath}`);
+    return null;
+  }
 
   const info = await stat(track.sourcePath).catch(() => null);
-  if (!info?.isFile()) return null;
+  if (!info?.isFile()) {
+    logWarn('protocol', `Local file missing on disk: ${track.sourcePath}`);
+    return null;
+  }
 
   const ext = extname(track.sourcePath).toLowerCase();
   return {

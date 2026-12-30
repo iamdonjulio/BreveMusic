@@ -1,4 +1,4 @@
-﻿import { Infinity as InfinityIcon, MoreHorizontal, X } from 'lucide-react';
+﻿import { ArrowLeft, Infinity as InfinityIcon, MoreHorizontal, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import { desktop, useBitPerfectBypass } from '@/desktop';
@@ -7,6 +7,7 @@ import { formatDuration } from '@/components/music/links';
 import { autoplaySectionStart, upcomingUserQueueIndices, type QueueEntry } from '@/playback/queue/timeline';
 import { useTurnOnAutomix } from '@/shell/AutomixWarning';
 import { CROSSFADE_CHOICES, usePlayer } from '@/state/player';
+import { useUi } from '@/state/ui';
 
 // Circular buttons matching FullScreenPlayer's ╬ô├┐├Ñ and ╬ô├»┬╗ circles (key colour when AutoPlay is on).
 const circleButton =
@@ -321,6 +322,15 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const close = useCallback(() => setAnchor(null), []);
 
+  useEffect(() => {
+    if (!sidePanel) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') useUi.getState().closeSidePanel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sidePanel]);
+
   const tiers = queue.map((e) => e.tier);
   const autoplayAt = autoplaySectionStart(tiers, index);
   const canClear = upcomingUserQueueIndices(tiers, index).length > 0;
@@ -347,6 +357,17 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
   return (
     <>
       <div className={`flex items-center gap-2 px-5 pb-3 ${sidePanel && hasWindowControls ? 'pt-[52px]' : 'pt-[23px]'}`}>
+        {sidePanel && (
+          <button
+            type="button"
+            className={circleButton}
+            aria-label="Close queue"
+            title="Back"
+            onClick={() => useUi.getState().closeSidePanel()}
+          >
+            <ArrowLeft size={17} />
+          </button>
+        )}
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <h3 className="type-title-2-emphasized">Up Next</h3>
           {playingFrom && <p className="truncate type-callout text-secondary">Playing from {playingFrom}</p>}

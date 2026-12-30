@@ -134,33 +134,32 @@ describe('navigationMemory', () => {
     ).toBe(1200);
   });
 
-  it('returns to the previous search page and scroll position when clicking Search or Settings again', () => {
+  it('returns to the previous route and scroll position when clicking Home or Settings again', () => {
     act(() => {
       root.render(
-        createElement(MemoryRouter, { initialEntries: ['/search?q=khalid'] }, createElement(Harness)),
+        createElement(MemoryRouter, { initialEntries: ['/home'] }, createElement(Harness)),
       );
     });
-    expect(getLocationText()).toBe('/search?q=khalid');
+    expect(getLocationText()).toBe('/home');
 
-    // Happy-dom lets scrollTop be assigned; simulate user scrolling down on Search.
     scrollPageTo(640);
-    expect(getSavedRouteScroll('/search?q=khalid')).toBe(640);
+    expect(getSavedRouteScroll('/home')).toBe(640);
 
     // Open Settings via sidebar gear icon.
     clickLink('a[aria-label="Settings"]');
     expect(getLocationText()).toBe('/settings');
     expect(host.querySelector<HTMLElement>('#scrollable-page')!.scrollTop).toBe(0);
 
-    // Clicking Search in sidebar returns to the previous search results and scroll offset.
-    clickLink('a[href="/search?q=khalid"]');
-    expect(getLocationText()).toBe('/search?q=khalid');
+    // Clicking Home in sidebar returns to the previous scroll offset.
+    clickLink('a[href="/home"]');
+    expect(getLocationText()).toBe('/home');
     expect(host.querySelector<HTMLElement>('#scrollable-page')!.scrollTop).toBe(640);
 
-    // Open Settings again and click Settings a second time to exit back to Search.
+    // Open Settings again and click Settings a second time to exit back to Home.
     clickLink('a[aria-label="Settings"]');
     expect(getLocationText()).toBe('/settings');
     clickLink('a[aria-label="Close Settings"]');
-    expect(getLocationText()).toBe('/search?q=khalid');
+    expect(getLocationText()).toBe('/home');
     expect(host.querySelector<HTMLElement>('#scrollable-page')!.scrollTop).toBe(640);
   });
 

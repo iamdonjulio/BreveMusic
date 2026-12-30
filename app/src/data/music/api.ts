@@ -130,6 +130,7 @@ export async function fetchAlbum(id: string): Promise<AlbumPage> {
     };
   }
   const { album, tracks } = detail;
+  const artistId = album.artist ? await findArtistPageId(album.artist).catch(() => null) : null;
   const minutes = Math.round(album.duration / 60);
   return {
     id: album.id,
@@ -138,7 +139,7 @@ export async function fetchAlbum(id: string): Promise<AlbumPage> {
     meta: `${album.trackCount} ${album.trackCount === 1 ? 'song' : 'songs'}${minutes > 0 ? ` • ${minutes} min` : ''}`,
     description: null,
     thumbnail: album.artworkPath,
-    artists: [{ name: album.artist, id: null }],
+    artists: [{ name: album.artist, id: artistId }],
     explicit: false,
     library: null,
     tracks: tracks.map(sourceTrackToUiTrack),
@@ -186,6 +187,28 @@ export async function fetchArtist(id: string): Promise<ArtistPage> {
 }
 
 export async function fetchPlaylist(id: string): Promise<{ page: PlaylistPage; more: Paged<Track[]>['next'] }> {
+  const detail = await desktop?.playlists?.get(id).catch(() => null);
+  if (detail) {
+    const p = detail.playlist;
+    return {
+      page: {
+        id: p.id,
+        title: p.title,
+        subtitle: `${p.trackCount} ${p.trackCount === 1 ? 'song' : 'songs'}`,
+        meta: p.duration > 0 ? `${Math.max(1, Math.round(p.duration / 60))} min` : '',
+        description: p.description,
+        thumbnail: p.artworkPath,
+        artists: [],
+        explicit: false,
+        library: null,
+        tracks: detail.tracks.map((t) => ({
+          ...sourceTrackToUiTrack(t),
+          removal: { playlistId: p.id, setVideoId: t.id },
+        })),
+      },
+      more: null,
+    };
+  }
   return {
     page: {
       id,
@@ -242,23 +265,57 @@ export async function fetchLibrary(section: LibrarySection): Promise<Paged<Brows
       next: null,
     };
   }
+  if (section === 'recent') {
+    const tracks = await lib.recentlyPlayed?.(30).catch(() => []) ?? [];
+    return {
+      data: { title: 'Recently Played', shelves: [], grid: [], tracks: tracks.map(sourceTrackToUiTrack) },
+      next: null,
+    };
+  }
+  if (section === 'playlists') {
+    const grid = await fetchLibraryPlaylists();
+    return {
+      data: { title: 'All Playlists', shelves: [], grid, tracks: [] },
+      next: null,
+    };
+  }
 
   return { data: { title: '', shelves: [], grid: [], tracks: [] }, next: null };
 }
 
 export async function fetchLibraryPlaylists(): Promise<MusicItem[]> {
-  return [];
+  const list = await desktop?.playlists?.list().catch(() => []);
+  if (!list?.length) return [];
+  return list.map((p) => ({
+    kind: 'playlist',
+    id: p.id,
+    title: p.title,
+    subtitle: `${p.trackCount} ${p.trackCount === 1 ? 'song' : 'songs'}`,
+    artists: [],
+    album: null,
+    thumbnail: p.artworkPath,
+    wide: false,
+    durationSec: p.duration || null,
+    explicit: false,
+  }));
 }
 
 export type LikeStatus = 'LIKE' | 'DISLIKE' | 'INDIFFERENT';
 
-export async function fetchLikeStatus(_videoId: string): Promise<LikeStatus> {
-  return 'INDIFFERENT';
+export async function fetchLikeStatus(videoId: string): Promise<LikeStatus> {
+  if (!videoId || !desktop?.library?.isLiked) return 'INDIFFERENT';
+  const liked = await desktop.library.isLiked(videoId).catch(() => false);
+  return liked ? 'LIKE' : 'INDIFFERENT';
 }
 
-export async function setTrackLiked(_videoId: string, _liked: boolean): Promise<void> {}
+export async function setTrackLiked(videoId: string, liked: boolean): Promise<void> {
+  if (!videoId || !desktop?.library?.setLiked) return;
+  await desktop.library.setLiked(videoId, liked);
+}
 export async function setTrackDisliked(_videoId: string, _disliked: boolean): Promise<void> {}
-export async function removeFromPlaylist(_playlistId: string, _videoId: string, _setVideoId: string): Promise<void> {}
+export async function removeFromPlaylist(playlistId: string, videoId: string, _setVideoId: string): Promise<void> {
+  await desktop?.playlists?.removeTrack(playlistId, videoId);
+}
 export async function removeFromHistory(_feedbackToken: string): Promise<void> {}
 export async function setListSaved(_playlistId: string, _saved: boolean): Promise<void> {}
 
@@ -268,12 +325,18 @@ export interface PlaylistOption {
 }
 
 export async function fetchPlaylistOptions(_videoId: string): Promise<PlaylistOption[]> {
-  return [];
+  const list = await desktop?.playlists?.list().catch(() => []);
+  return (list ?? []).map((p) => ({ playlistId: p.id, title: p.title }));
 }
 
-export async function addToPlaylist(_playlistId: string, _videoId: string | string[]): Promise<void> {}
-export async function createPlaylist(_title: string, _videoIds: string[], _description = ''): Promise<string> {
-  return '';
+export async function addToPlaylist(playlistId: string, videoId: string | string[]): Promise<void> {
+  const ids = Array.isArray(videoId) ? videoId : [videoId];
+  await desktop?.playlists?.addTracks(playlistId, ids);
+}
+
+export async function createPlaylist(title: string, videoIds: string[], description = ''): Promise<string> {
+  const created = await desktop?.playlists?.create(title, videoIds, description);
+  return created?.id ?? '';
 }
 
 export interface Radio {
@@ -285,8 +348,40 @@ export async function fetchRadio(_videoId: string): Promise<Radio> {
   return { candidates: [], seedIsVideo: false };
 }
 
-export async function fetchTrackLinks(_videoId: string): Promise<Track | null> {
-  return null;
+export async function fetchTrackLinks(videoId: string): Promise<Track | null> {
+  const lib = desktop?.library;
+  if (!lib || !videoId) return null;
+  const t = await lib.track(videoId).catch(() => null);
+  if (!t) return null;
+
+  let albumId: string | null = null;
+  if (t.album?.trim() && !/^unknown album$/i.test(t.album.trim())) {
+    const albums = await lib.albums().catch(() => []);
+    const needle = t.album.trim().toLowerCase();
+    const artistNeedle = (t.albumArtist || t.artist || '').trim().toLowerCase();
+    const exact =
+      albums.find(
+        (a) =>
+          a.title.trim().toLowerCase() === needle &&
+          a.source === t.source &&
+          (!artistNeedle || a.artist.trim().toLowerCase() === artistNeedle),
+      ) ??
+      albums.find((a) => a.title.trim().toLowerCase() === needle);
+    albumId = exact?.id ?? null;
+  }
+
+  const artistName = (t.artist || t.albumArtist || '').trim();
+  const artistId =
+    artistName && !/^unknown artist$/i.test(artistName)
+      ? await findArtistPageId(artistName).catch(() => null)
+      : null;
+
+  const ui = sourceTrackToUiTrack(t);
+  return {
+    ...ui,
+    artists: [{ name: t.artist || 'Unknown Artist', id: artistId }],
+    album: t.album ? { name: t.album, id: albumId } : null,
+  };
 }
 
 export async function fetchAudioVersion(_videoId: string): Promise<Track | null> {

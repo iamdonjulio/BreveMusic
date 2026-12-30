@@ -1,5 +1,5 @@
-import type { DetailedTrackTags, EditableTrackTags } from '@bitchord/shared/sources';
-import { ImagePlus, Loader2, Sparkles, Trash2 } from 'lucide-react';
+import type { DetailedTrackTags, EditableTrackTags, EnrichCandidate } from '@bitchord/shared/sources';
+import { ImagePlus, Loader2, Search, Sparkles, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { create } from 'zustand';
@@ -7,6 +7,7 @@ import { desktop } from '@/desktop';
 import { fetchSongInfo } from '@/data/music/songInfo';
 import type { Track } from '@/data/music/types';
 import { queryClient } from '@/lib/queryClient';
+import { usePlayer } from '@/state/player';
 import { toast } from '@/state/toast';
 
 interface EditTagsState {
@@ -60,14 +61,32 @@ function parseIntOrNull(val: string): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-async function fetchEnrichment(form: FormState, track: Track): Promise<{
+function cleanTrackTitleForQuery(raw: string): string {
+  return raw
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\([^)]*(?:rip|flac|wav|mp3|alac|cd\d*|ost|motion picture|soundtrack|16bit|24bit|\d{4})[^)]*\)/gi, ' ')
+    .replace(/^\d{1,3}\s*[-._]\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isMissingTag(val: string): boolean {
+  return !val.trim() || /^(unknown artist|unknown album|unknown|acds?|various artists)$/i.test(val.trim());
+}
+
+async function fetchEnrichment(
+  form: FormState,
+  track: Track,
+  albumOverride?: string,
+): Promise<{
   patch: Partial<FormState>;
+  candidates: EnrichCandidate[];
   statusMessage: string;
   matched: boolean;
 }> {
   const title = form.title.trim() || track.title;
   const artist = form.artist.trim() || track.artists[0]?.name || '';
-  const album = form.album.trim() || track.album?.name || '';
+  const album = albumOverride !== undefined ? albumOverride.trim() : form.album.trim() || track.album?.name || '';
 
   if (desktop?.metadata?.enrich) {
     const res = await desktop.metadata.enrich({
@@ -78,18 +97,21 @@ async function fetchEnrichment(form: FormState, track: Track): Promise<{
       needLyrics: !form.lyrics.trim(),
     });
     const patch: Partial<FormState> = {};
-    const isMissing = (val: string) =>
-      !val.trim() || /^(unknown artist|unknown album|unknown|acds?|various artists)$/i.test(val.trim());
 
-    if (isMissing(form.artist) && res.fields.artist) patch.artist = res.fields.artist;
-    if (isMissing(form.albumArtist) && res.fields.artist) patch.albumArtist = res.fields.artist;
-    if (isMissing(form.album) && res.fields.album) patch.album = res.fields.album;
+    if (isMissingTag(form.artist) && res.fields.artist) patch.artist = res.fields.artist;
+    if (isMissingTag(form.albumArtist) && res.fields.artist) patch.albumArtist = res.fields.artist;
+    if (isMissingTag(form.album) && res.fields.album) patch.album = res.fields.album;
     if (!form.year.trim() && res.fields.year) patch.year = res.fields.year;
     if (!form.label.trim() && res.fields.label) patch.label = res.fields.label;
     if (!form.artworkDataUrl && res.fields.artworkDataUrl) patch.artworkDataUrl = res.fields.artworkDataUrl;
     if (!form.lyrics.trim() && res.fields.lyrics) patch.lyrics = res.fields.lyrics;
 
-    return { patch, statusMessage: res.statusMessage, matched: res.matched };
+    return {
+      patch,
+      candidates: res.candidates ?? [],
+      statusMessage: res.statusMessage,
+      matched: res.matched,
+    };
   }
 
   // Browser/test fallback
@@ -110,6 +132,7 @@ async function fetchEnrichment(form: FormState, track: Track): Promise<{
   const matched = Object.keys(patch).length > 0;
   return {
     patch,
+    candidates: [],
     matched,
     statusMessage: matched
       ? `Matched: ${[patch.artist || artist, patch.album || album].filter(Boolean).join(' — ')} (via MusicBrainz)`
@@ -130,6 +153,12 @@ function EditTagsCard({ track }: { track: Track }) {
   const [artworkCleared, setArtworkCleared] = useState(false);
   const [statusLine, setStatusLine] = useState<string | null>(null);
   const [errorLine, setErrorLine] = useState<string | null>(null);
+  const [albumPromptOpen, setAlbumPromptOpen] = useState(() => isMissingTag(track.album?.name ?? ''));
+  const [albumQuery, setAlbumQuery] = useState(() =>
+    isMissingTag(track.album?.name ?? '') ? cleanTrackTitleForQuery(track.title) : (track.album?.name ?? ''),
+  );
+  const [candidates, setCandidates] = useState<EnrichCandidate[]>([]);
+  const [selectingId, setSelectingId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -138,7 +167,11 @@ function EditTagsCard({ track }: { track: Track }) {
     void (desktop?.metadata?.read(track.videoId) ?? Promise.resolve(null))
       .then((tags) => {
         if (cancelled) return;
-        setForm(initialForm(track, tags));
+        const next = initialForm(track, tags);
+        setForm(next);
+        const missingAlbum = isMissingTag(next.album);
+        setAlbumPromptOpen(missingAlbum);
+        setAlbumQuery(missingAlbum ? cleanTrackTitleForQuery(next.title) : next.album);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -165,13 +198,17 @@ function EditTagsCard({ track }: { track: Track }) {
     reader.readAsDataURL(file);
   };
 
-  const onEnrich = async () => {
+  const onEnrich = async (albumOverride?: string) => {
+    if (isMissingTag(form.album) && albumOverride === undefined) {
+      setAlbumPromptOpen(true);
+    }
     setEnriching(true);
     setErrorLine(null);
     setStatusLine('Searching MusicBrainz, Cover Art Archive & LRCLIB…');
     try {
-      const { patch, statusMessage } = await fetchEnrichment(form, track);
+      const { patch, candidates: found, statusMessage } = await fetchEnrichment(form, track, albumOverride);
       setStatusLine(statusMessage);
+      setCandidates(found);
       const keys = Object.keys(patch);
       if (keys.length > 0) {
         setForm((prev) => ({ ...prev, ...patch }));
@@ -187,6 +224,47 @@ function EditTagsCard({ track }: { track: Track }) {
       setStatusLine(null);
     } finally {
       setEnriching(false);
+    }
+  };
+
+  const onSelectCandidate = async (cand: EnrichCandidate) => {
+    setSelectingId(cand.id);
+    setErrorLine(null);
+    setForm((prev) => ({
+      ...prev,
+      album: cand.title,
+      artist: cand.artist || prev.artist,
+      albumArtist: cand.artist || prev.albumArtist,
+      year: cand.year || prev.year,
+      label: cand.label || prev.label,
+    }));
+    try {
+      if (desktop?.metadata?.enrich) {
+        const res = await desktop.metadata.enrich({
+          title: form.title.trim() || track.title,
+          artist: cand.artist || form.artist.trim(),
+          album: cand.title,
+          releaseId: cand.id,
+          needArtwork: true,
+          needLyrics: !form.lyrics.trim(),
+        });
+        setForm((prev) => ({
+          ...prev,
+          artworkDataUrl: res.fields.artworkDataUrl ?? prev.artworkDataUrl,
+          lyrics: prev.lyrics.trim() ? prev.lyrics : (res.fields.lyrics ?? prev.lyrics),
+        }));
+        if (res.fields.artworkDataUrl) {
+          setArtworkChanged(true);
+          setArtworkCleared(false);
+        }
+        setStatusLine(res.statusMessage);
+      } else {
+        setStatusLine(`Selected release: ${cand.title}`);
+      }
+    } catch (err) {
+      setErrorLine(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSelectingId(null);
     }
   };
 
@@ -218,8 +296,37 @@ function EditTagsCard({ track }: { track: Track }) {
       }
 
       const result = await desktop.metadata.save(track.videoId, edits);
+      usePlayer.setState((state) => {
+        const nextArtwork = result.track.artworkPath ?? null;
+        const nextNowPlaying =
+          state.nowPlaying?.videoId === track.videoId
+            ? {
+                ...state.nowPlaying,
+                title: result.track.title,
+                artist: result.track.artist,
+                artworkUrl: nextArtwork,
+              }
+            : state.nowPlaying;
+        const nextQueue = state.queue.map((item) =>
+          item.track.videoId === track.videoId
+            ? {
+                ...item,
+                track: {
+                  ...item.track,
+                  title: result.track.title,
+                  artists: result.track.artist ? [{ name: result.track.artist, id: null }] : item.track.artists,
+                  album: result.track.album ? { name: result.track.album, id: item.track.album?.id ?? null } : item.track.album,
+                  thumbnail: nextArtwork,
+                },
+              }
+            : item,
+        );
+        return { nowPlaying: nextNowPlaying, queue: nextQueue };
+      });
       await queryClient.invalidateQueries({ queryKey: ['music'] });
-      if (result.storage === 'file-and-library') {
+      if (result.storage === 'pending-sync') {
+        toast('Saved to library · syncing file tags in background');
+      } else if (result.storage === 'file-and-library') {
         toast('Saved to file and library');
       } else {
         toast('Saved to Breve library (file tags unchanged)');
@@ -236,7 +343,7 @@ function EditTagsCard({ track }: { track: Track }) {
 
   return (
     <div
-      className="relative flex w-[min(560px,calc(100vw-32px))] animate-zoom flex-col overflow-hidden rounded-[26px] border border-white/22 bg-[rgba(24,24,28,0.82)] text-white shadow-[inset_0_0.5px_0_rgba(255,255,255,0.35),0_24px_64px_rgba(0,0,0,0.58)] [backdrop-filter:blur(28px)_saturate(180%)]"
+      className="relative flex w-[min(560px,calc(100vw-32px))] animate-zoom flex-col overflow-hidden rounded-2xl border border-white/22 bg-[rgba(24,24,28,0.82)] text-white shadow-[inset_0_0.5px_0_rgba(255,255,255,0.35),0_24px_64px_rgba(0,0,0,0.58)] [backdrop-filter:blur(28px)_saturate(180%)]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="edit-tags-title"
@@ -250,7 +357,7 @@ function EditTagsCard({ track }: { track: Track }) {
         </div>
         <button
           type="button"
-          className="inline-flex items-center gap-1.5 rounded-full border border-white/16 bg-white/10 px-3 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-white/18 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-white/16 bg-white/10 px-3 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-white/18 disabled:opacity-50"
           onClick={() => void onEnrich()}
           disabled={enriching || saving || loading}
         >
@@ -266,6 +373,34 @@ function EditTagsCard({ track }: { track: Track }) {
             Reading embedded tags…
           </div>
         )}
+        {albumPromptOpen && (
+          <div className="rounded-xl border border-white/12 bg-white/[0.05] p-3">
+            <label className={labelCls}>Album Lookup Query</label>
+            <div className="flex items-center gap-2">
+              <input
+                className={inputCls}
+                value={albumQuery}
+                onChange={(e) => setAlbumQuery(e.target.value)}
+                placeholder="Enter album or release name…"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void onEnrich(albumQuery);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-white/16 bg-white/12 px-3 text-[12px] font-medium text-white hover:bg-white/20 disabled:opacity-50"
+                onClick={() => void onEnrich(albumQuery)}
+                disabled={enriching || saving || loading}
+              >
+                <Search size={13} />
+                Search Releases
+              </button>
+            </div>
+          </div>
+        )}
         {statusLine && (
           <div className="rounded-[10px] border border-white/12 bg-white/[0.06] px-3 py-1.5 text-[12px] text-white/85">
             {statusLine}
@@ -274,6 +409,35 @@ function EditTagsCard({ track }: { track: Track }) {
         {errorLine && (
           <div className="rounded-[10px] border border-red-400/30 bg-red-500/15 px-3 py-1.5 text-[12px] text-red-200">
             {errorLine}
+          </div>
+        )}
+        {candidates.length > 0 && (
+          <div className="space-y-1.5 rounded-xl border border-white/12 bg-white/[0.04] p-2.5">
+            <div className="text-[11px] font-medium text-white/55">Select Release Match</div>
+            <div className="max-h-44 space-y-1 overflow-y-auto [scrollbar-width:thin]">
+              {candidates.map((cand) => (
+                <button
+                  key={cand.id}
+                  type="button"
+                  disabled={selectingId === cand.id}
+                  onClick={() => void onSelectCandidate(cand)}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-start transition-colors hover:bg-white/10 disabled:opacity-50"
+                >
+                  <div className="size-9 shrink-0 overflow-hidden rounded-md bg-white/10">
+                    {cand.artworkUrl ? (
+                      <img src={cand.artworkUrl} alt="" className="size-full object-cover" loading="lazy" />
+                    ) : null}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[12px] font-medium text-white">{cand.title}</div>
+                    <div className="truncate text-[11px] text-white/55">
+                      {[cand.artist, cand.year, cand.format, cand.label].filter(Boolean).join(' · ')}
+                    </div>
+                  </div>
+                  <span className="shrink-0 font-mono text-[10px] text-white/35">{cand.id.slice(0, 8)}</span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
@@ -289,7 +453,7 @@ function EditTagsCard({ track }: { track: Track }) {
             <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={onPickCover} />
             <button
               type="button"
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/16 bg-white/10 px-3 py-1.5 text-[12px] font-medium hover:bg-white/18"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/16 bg-white/10 px-3 py-1.5 text-[12px] font-medium hover:bg-white/18"
               onClick={() => fileRef.current?.click()}
             >
               <ImagePlus size={13} />
@@ -298,7 +462,7 @@ function EditTagsCard({ track }: { track: Track }) {
             {form.artworkDataUrl && (
               <button
                 type="button"
-                className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/5 px-3 py-1.5 text-[12px] text-white/75 hover:bg-white/12"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/5 px-3 py-1.5 text-[12px] text-white/75 hover:bg-white/12"
                 onClick={() => {
                   set('artworkDataUrl', null);
                   setArtworkChanged(false);
@@ -380,7 +544,7 @@ function EditTagsCard({ track }: { track: Track }) {
       <div className="flex items-center justify-end gap-2 border-t border-white/12 px-5 py-3">
         <button
           type="button"
-          className="rounded-full px-4 py-2 text-[14px] font-medium text-white/75 hover:bg-white/10"
+          className="rounded-lg px-4 py-2 text-[14px] font-medium text-white/75 hover:bg-white/10"
           onClick={close}
           disabled={saving}
         >
@@ -388,7 +552,7 @@ function EditTagsCard({ track }: { track: Track }) {
         </button>
         <button
           type="button"
-          className="inline-flex items-center gap-1.5 rounded-full bg-white px-5 py-2 text-[14px] font-semibold text-black hover:bg-white/90 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-white px-5 py-2 text-[14px] font-semibold text-black hover:bg-white/90 disabled:opacity-50"
           onClick={() => void onSave()}
           disabled={saving || loading}
         >

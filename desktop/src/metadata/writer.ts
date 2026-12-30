@@ -6,6 +6,8 @@ import {
   isRcloneSourceId,
   type DetailedTrackTags,
   type EditableTrackTags,
+  type SaveAlbumTagsRequest,
+  type SaveAlbumTagsResult,
   type SaveTrackTagsResult,
   type SourceTrack,
 } from '@bitchord/shared/sources';
@@ -162,6 +164,54 @@ async function runRcloneCopyto(
 
 export interface TagEditorOptions {
   spawnFn?: typeof spawn;
+  /** When true, persist to SQLite immediately and run file/rclone writeback asynchronously. */
+  background?: boolean;
+}
+
+async function performFileTagWriteback(
+  db: LibraryDatabase,
+  track: SourceTrack,
+  edits: EditableTrackTags,
+  spawnFn: typeof spawn,
+): Promise<{ size: number | null; modifiedAt: number }> {
+  let nextSize = track.size ?? null;
+  let nextModifiedAt = Date.now();
+
+  if (track.source === 'local') {
+    await writeTagsToFile(track.sourcePath, edits);
+    const info = await stat(track.sourcePath).catch(() => null);
+    nextSize = info?.size ?? nextSize;
+    nextModifiedAt = info ? Math.round(info.mtimeMs) : nextModifiedAt;
+  } else if (isRcloneSourceId(track.source)) {
+    const srcConfig = getRcloneSource(db, track.source);
+    if (!srcConfig) throw new Error(`rclone source ${track.source} not found`);
+    const effective = resolveEffectiveRcloneConfig(db, srcConfig);
+    const binary =
+      effective.rclonePath || detectDefaultRclonePath() || (process.platform === 'win32' ? 'rclone.exe' : 'rclone');
+    const remoteFile = `${effective.remote.replace(/\/+$/, '')}/${track.sourcePath.replace(/^\/+/, '')}`;
+    const ext = extname(track.sourcePath) || '.flac';
+    const workDir = await mkdtemp(join(tmpdir(), 'breve-tags-'));
+    const tempFile = join(workDir, `track${ext}`);
+
+    try {
+      await runRcloneCopyto(binary, effective.configPath, remoteFile, tempFile, spawnFn);
+      await writeTagsToFile(tempFile, edits);
+      const info = await stat(tempFile).catch(() => null);
+      nextSize = info?.size ?? nextSize;
+      await runRcloneCopyto(binary, effective.configPath, tempFile, remoteFile, spawnFn);
+    } finally {
+      await rm(workDir, { recursive: true, force: true }).catch(() => {});
+    }
+
+    const localCopy = db.getCompletedDownloadPath(track.id);
+    if (localCopy) {
+      await writeTagsToFile(localCopy, edits).catch(() => {});
+    }
+  } else {
+    throw new Error(`File tag writing not supported for source ${track.source}`);
+  }
+
+  return { size: nextSize, modifiedAt: nextModifiedAt };
 }
 
 export async function readTrackDetailedTags(db: LibraryDatabase, trackId: string): Promise<DetailedTrackTags | null> {
@@ -239,54 +289,7 @@ export async function saveTrackTags(
     }
   }
 
-  let storage: SaveTrackTagsResult['storage'] = 'file-and-library';
-  let warning: string | null = null;
-
-  try {
-    if (track.source === 'local') {
-      await writeTagsToFile(track.sourcePath, edits);
-      const info = await stat(track.sourcePath).catch(() => null);
-      nextSize = info?.size ?? nextSize;
-      nextModifiedAt = info ? Math.round(info.mtimeMs) : nextModifiedAt;
-      updatedTags = await readDetailedTagsFromFile(track.sourcePath);
-    } else if (isRcloneSourceId(track.source)) {
-      const srcConfig = getRcloneSource(db, track.source);
-      if (!srcConfig) throw new Error(`rclone source ${track.source} not found`);
-      const effective = resolveEffectiveRcloneConfig(db, srcConfig);
-      const binary =
-        effective.rclonePath || detectDefaultRclonePath() || (process.platform === 'win32' ? 'rclone.exe' : 'rclone');
-      const remoteFile = `${effective.remote.replace(/\/+$/, '')}/${track.sourcePath.replace(/^\/+/, '')}`;
-      const ext = extname(track.sourcePath) || '.flac';
-      const workDir = await mkdtemp(join(tmpdir(), 'breve-tags-'));
-      const tempFile = join(workDir, `track${ext}`);
-
-      try {
-        await runRcloneCopyto(binary, effective.configPath, remoteFile, tempFile, spawnFn);
-        await writeTagsToFile(tempFile, edits);
-        const info = await stat(tempFile).catch(() => null);
-        nextSize = info?.size ?? nextSize;
-        updatedTags = await readDetailedTagsFromFile(tempFile);
-        await runRcloneCopyto(binary, effective.configPath, tempFile, remoteFile, spawnFn);
-      } finally {
-        await rm(workDir, { recursive: true, force: true }).catch(() => {});
-      }
-
-      const localCopy = db.getCompletedDownloadPath(trackId);
-      if (localCopy) {
-        await writeTagsToFile(localCopy, edits).catch(() => {});
-      }
-    } else {
-      throw new Error(`File tag writing not supported for source ${track.source}`);
-    }
-    logInfo('TagWriter', `Saved embedded tags to file and library for ${track.sourcePath}`);
-  } catch (err) {
-    storage = 'library-only';
-    warning = err instanceof Error ? err.message : String(err);
-    logWarn('TagWriter', `File tag write failed for ${track.sourcePath}, saved to library-only: ${warning}`);
-    logError('TagWriter', `File tag write failed for ${track.sourcePath}: ${warning}`);
-  }
-
-  const updatedTrack: SourceTrack = {
+  const immediateTrack: SourceTrack = {
     ...track,
     title: updatedTags.title || track.title,
     artist: updatedTags.artist || track.artist,
@@ -303,10 +306,149 @@ export async function saveTrackTags(
     artworkPath: nextArtworkPath,
     customCoverPath: nextCustomCoverPath,
     metadataLocked: true,
+    tagSyncStatus: options.background ? 'pending' : null,
+    size: nextSize,
+    modifiedAt: nextModifiedAt,
+  };
+
+  if (options.background) {
+    db.upsertTracks([immediateTrack]);
+    void performFileTagWriteback(db, track, edits, spawnFn)
+      .then(({ size, modifiedAt }) => {
+        db.setTagSyncStatus(trackId, 'synced', size, modifiedAt);
+        logInfo('TagWriter', `Background tag sync succeeded for ${track.sourcePath}`);
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        db.setTagSyncStatus(trackId, 'failed');
+        logWarn('TagWriter', `Background tag sync failed for ${track.sourcePath}: ${msg}`);
+        logError('TagWriter', `Background tag sync failed for ${track.sourcePath}: ${msg}`);
+      });
+    return { track: immediateTrack, tags: updatedTags, storage: 'pending-sync', warning: null };
+  }
+
+  let storage: SaveTrackTagsResult['storage'] = 'file-and-library';
+  let warning: string | null = null;
+
+  try {
+    const res = await performFileTagWriteback(db, track, edits, spawnFn);
+    nextSize = res.size;
+    nextModifiedAt = res.modifiedAt;
+    logInfo('TagWriter', `Saved embedded tags to file and library for ${track.sourcePath}`);
+  } catch (err) {
+    storage = 'library-only';
+    warning = err instanceof Error ? err.message : String(err);
+    logWarn('TagWriter', `File tag write failed for ${track.sourcePath}, saved to library-only: ${warning}`);
+    logError('TagWriter', `File tag write failed for ${track.sourcePath}: ${warning}`);
+  }
+
+  const updatedTrack: SourceTrack = {
+    ...immediateTrack,
+    tagSyncStatus: storage === 'file-and-library' ? 'synced' : 'failed',
     size: nextSize,
     modifiedAt: nextModifiedAt,
   };
 
   db.upsertTracks([updatedTrack]);
   return { track: updatedTrack, tags: updatedTags, storage, warning };
+}
+
+export async function saveAlbumTags(
+  db: LibraryDatabase,
+  req: SaveAlbumTagsRequest,
+  options: TagEditorOptions = {},
+): Promise<SaveAlbumTagsResult> {
+  const detail = db.getAlbumDetail(req.albumId);
+  let allTracks = detail?.tracks ?? [];
+  if (allTracks.length === 0 && req.trackIds?.length) {
+    allTracks = req.trackIds
+      .map((id) => db.getTrackById(id))
+      .filter((t): t is SourceTrack => Boolean(t));
+  }
+  if (allTracks.length === 0) {
+    throw new Error(`No tracks found for album ${req.albumId}`);
+  }
+
+  const spawnFn = options.spawnFn ?? spawn;
+  let savedArtworkUri: string | null = null;
+  if (req.artworkDataUrl) {
+    const parsed = parseDataUrl(req.artworkDataUrl);
+    if (parsed) {
+      savedArtworkUri = db.saveArtwork(parsed.bytes, parsed.mime);
+    }
+  }
+
+  let skippedLockedCount = 0;
+  const targetPairs: Array<{ track: SourceTrack; edits: EditableTrackTags; updated: SourceTrack }> = [];
+
+  for (const t of allTracks) {
+    if (t.metadataLocked && !req.overwriteLocked) {
+      skippedLockedCount += 1;
+      continue;
+    }
+    const nextAlbum = req.album.trim() || t.album;
+    const nextAlbumArtist = req.albumArtist?.trim() || req.artist?.trim() || t.albumArtist;
+    const keepTrackArtist =
+      t.artist?.trim() && !/^(unknown artist|unknown|acds?)$/i.test(t.artist.trim())
+        ? t.artist
+        : req.artist?.trim() || nextAlbumArtist;
+    const nextYear = req.year !== undefined ? req.year : t.year;
+    const nextLabel = req.label !== undefined ? req.label : (t.label ?? null);
+
+    const edits: EditableTrackTags = {
+      album: nextAlbum,
+      albumArtist: nextAlbumArtist,
+      artist: keepTrackArtist,
+      year: nextYear,
+      label: nextLabel,
+      ...(req.artworkDataUrl ? { artworkDataUrl: req.artworkDataUrl } : {}),
+    };
+
+    const updated: SourceTrack = {
+      ...t,
+      album: nextAlbum,
+      albumArtist: nextAlbumArtist,
+      artist: keepTrackArtist,
+      year: nextYear,
+      label: nextLabel,
+      artworkPath: savedArtworkUri ?? t.artworkPath,
+      customCoverPath: savedArtworkUri ?? t.customCoverPath ?? null,
+      metadataLocked: true,
+      tagSyncStatus: options.background === false ? null : 'pending',
+      modifiedAt: Date.now(),
+    };
+    targetPairs.push({ track: t, edits, updated });
+  }
+
+  if (targetPairs.length > 0) {
+    db.upsertTracks(targetPairs.map((p) => p.updated));
+  }
+
+  const runWritebacks = async () => {
+    for (const { track, edits, updated } of targetPairs) {
+      try {
+        const res = await performFileTagWriteback(db, track, edits, spawnFn);
+        db.setTagSyncStatus(track.id, 'synced', res.size, res.modifiedAt);
+        updated.tagSyncStatus = 'synced';
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        db.setTagSyncStatus(track.id, 'failed');
+        updated.tagSyncStatus = 'failed';
+        logWarn('TagWriter', `Album background tag sync failed for ${track.sourcePath}: ${msg}`);
+      }
+    }
+  };
+
+  if (options.background === false) {
+    await runWritebacks();
+  } else if (targetPairs.length > 0) {
+    void runWritebacks();
+  }
+
+  return {
+    updatedCount: targetPairs.length,
+    skippedLockedCount,
+    albumId: req.albumId,
+    tracks: targetPairs.map((p) => p.updated),
+  };
 }

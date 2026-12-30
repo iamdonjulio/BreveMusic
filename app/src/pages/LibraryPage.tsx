@@ -1,6 +1,8 @@
+import { Plus } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { Navigate, useParams } from 'react-router';
 import { PageHeader } from '@/components/PageHeader';
+import { openCreatePlaylist } from '@/shell/CreatePlaylistDialog';
 import { CircleLockup, SquareLockup, VideoLockup } from '@/components/music/Lockups';
 import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
@@ -46,6 +48,20 @@ export default function LibraryPage() {
   return (
     <>
       <PageHeader title={title} />
+      {section === 'playlists' && (
+        <div className="mx-(--body-gutter) mb-4 flex items-center justify-end">
+          <button
+            type="button"
+            onClick={openCreatePlaylist}
+            aria-label="New Playlist"
+            title="New Playlist"
+            className="inline-flex h-8 items-center gap-1.5 rounded-pill bg-quinary px-3 type-callout-emphasized text-primary transition-colors hover:bg-quaternary"
+          >
+            <Plus size={15} strokeWidth={2.2} />
+            <span>New Playlist</span>
+          </button>
+        </div>
+      )}
       {!grid.length && !tracks.length && <EmptyState title="Nothing here yet" />}
       {grid.length > 0 && (
         <ul className={seeAllGrid} data-wide={grid.every((i) => i.wide) || undefined}>

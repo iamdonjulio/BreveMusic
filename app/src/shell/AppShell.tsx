@@ -1,11 +1,13 @@
-﻿import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+﻿import { Home, Search, X } from 'lucide-react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useDiscordPresence } from '@/playback/discordPresence';
-import { Outlet, useNavigate } from 'react-router';
+import { Outlet, useLocation, useNavigate } from 'react-router';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { config } from '@/config';
 import { isMobileBrowser } from '@/lib/platform';
 import { queryClient } from '@/lib/queryClient';
 import { desktop } from '@/desktop';
+import { useGlobalSearch } from '@/state/search';
 import { useUi } from '@/state/ui';
 import { startConfigSync } from '@/desktopConfigSync';
 import { useDesktopPlaybackSync } from '@/desktopPlaybackSync';
@@ -16,9 +18,12 @@ import { PlayerBar } from './PlayerBar';
 import { SidePanel } from './SidePanel';
 import { Sidebar } from './Sidebar';
 import { WindowControls } from './WindowControls';
+import { AddSongsToPlaylistDialog } from './AddSongsToPlaylistDialog';
 import { AudioPipelineDialog } from './AudioPipelineDialog';
 import { AutomixOverviewDialog } from './AutomixOverviewDialog';
+import { CreatePlaylistDialog } from './CreatePlaylistDialog';
 import { EditTagsDialog } from './EditTagsDialog';
+import { ReenrichAlbumDialog } from './ReenrichAlbumDialog';
 import { SongInfoDialog } from './SongInfoDialog';
 import { SoftwareUpdateHost } from './UpdateDialog';
 import { Toaster } from '@/components/Toaster';
@@ -41,6 +46,64 @@ function FullScreenHost() {
     </Suspense>
   );
 }
+
+function TopSearchBar() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const query = useGlobalSearch((s) => s.query);
+  const setQuery = useGlobalSearch((s) => s.setQuery);
+  const clear = useGlobalSearch((s) => s.clear);
+
+  return (
+    <div className="pointer-events-none fixed top-2 right-0 left-(--web-navigation-width) z-[calc(var(--z-web-chrome)+1)] flex justify-center px-28 max-sm:hidden">
+      <div
+        className="pointer-events-auto flex items-center gap-2"
+        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            clear();
+            if (location.pathname !== '/home') navigate('/home');
+          }}
+          aria-label="Home"
+          title="Home"
+          className="grid size-9 shrink-0 place-items-center rounded-full border border-white/12 bg-quinary text-secondary transition-colors hover:bg-quaternary hover:text-primary"
+        >
+          <Home size={16} />
+        </button>
+        <div className="flex h-9 w-[min(460px,42vw)] max-w-[460px] items-center gap-2 rounded-full border border-white/14 bg-quinary px-3.5 transition-colors focus-within:border-white/35 focus-within:bg-quaternary">
+          <Search size={15} className="shrink-0 text-secondary" aria-hidden="true" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => {
+              const next = e.target.value;
+              setQuery(next);
+              if (next.trim() && location.pathname !== '/home') {
+                navigate('/home');
+              }
+            }}
+            placeholder="What do you want to play?"
+            aria-label="What do you want to play?"
+            className="min-w-0 flex-1 appearance-none border-0 bg-transparent type-callout text-primary outline-none placeholder:text-tertiary"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={clear}
+              aria-label="Clear search"
+              className="grid size-5 shrink-0 place-items-center rounded-full text-secondary hover:bg-white/12 hover:text-primary"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function AppShell() {
   const navigate = useNavigate();
   useKeyboardShortcuts();
@@ -123,6 +186,7 @@ export function AppShell() {
         />
       )}
       <WindowControls />
+      <TopSearchBar />
       <div ref={canvasRef} className="relative min-h-0 overflow-hidden">
         <div
           ref={depthRef}
@@ -139,7 +203,7 @@ export function AppShell() {
           <main
             ref={scrollRef}
             id="scrollable-page"
-            className="absolute inset-0 overflow-x-hidden overflow-y-auto overscroll-contain pl-(--web-navigation-width) will-change-[scroll-position] [contain:strict] [scrollbar-gutter:stable] data-tint:bg-(--page-tint) data-tint:transition-[background-color] data-tint:duration-300 data-tint:ease-in max-sm:pt-(--mobile-top-bar-height) max-sm:pl-0"
+            className="absolute inset-0 overflow-x-hidden overflow-y-auto overscroll-contain pt-10 pl-(--web-navigation-width) will-change-[scroll-position] [contain:strict] [scrollbar-gutter:stable] data-tint:bg-(--page-tint) data-tint:transition-[background-color] data-tint:duration-300 data-tint:ease-in max-sm:pt-(--mobile-top-bar-height) max-sm:pl-0"
           >
             <div ref={contentRef} className="min-h-full pb-[calc(var(--player-pill-height)+var(--player-bottom-offset)+40px)]">
               <Outlet />
@@ -160,6 +224,9 @@ export function AppShell() {
       <AutomixOverviewDialog />
       <SongInfoDialog />
       <EditTagsDialog />
+      <ReenrichAlbumDialog />
+      <CreatePlaylistDialog />
+      <AddSongsToPlaylistDialog />
       {config.desktop && <SoftwareUpdateHost />}
       <Toaster />
     </div>

@@ -294,6 +294,8 @@ function announceLike(videoId: string, liked: boolean) {
 
 function refreshLikedLists() {
   void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'songs'] });
+  void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'sidebar-playlists'] });
+  void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'playlists'] });
   void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', LIKED_MUSIC_PLAYLIST] });
   void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${LIKED_MUSIC_PLAYLIST}`] });
 }
@@ -404,6 +406,8 @@ export function useAddToPlaylist() {
     onSettled: (_data, _error, { playlistId }) => {
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', playlistId] });
       void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${playlistId.replace(/^VL/, '')}`] });
+      void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'sidebar-playlists'] });
+      void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'playlists'] });
     },
   });
 }

@@ -450,7 +450,9 @@ function DownloadedRemoveRow({ track, onClose }: { track: Track; onClose: () => 
         icon={<DownloadIcon size={17} />}
         onSelect={() => {
           onClose();
-          void queueCloudTrackDownload(track.videoId).then(() => toast('Added to downloads'));
+          void queueCloudTrackDownload(track.videoId)
+            .then((rec) => toast(rec ? 'Added to downloads' : 'Unable to queue download'))
+            .catch((err) => toast(err instanceof Error ? err.message : 'Download failed'));
         }}
       >
         Download
@@ -541,8 +543,14 @@ function TrackMenuItems({
   const showPlaylistGroup = (signedIn && !isAddonTrack) || !!removal;
   const rated = signedIn && !isAddonTrack;
   const artistNames = artistTarget?.artists.map((a) => a.name).join(', ') ?? '';
-  const showAlbum = !isAddonTrack && Boolean(track.album?.id || track.album?.name || nowPlaying);
-  const showArtist = !isAddonTrack && artistTarget !== null;
+  const hasRealAlbum = Boolean(
+    track.album?.id || (track.album?.name?.trim() && !/^unknown album$/i.test(track.album.name.trim())),
+  );
+  const hasRealArtist =
+    artistTarget !== null &&
+    artistTarget.artists.some((a) => a.name.trim() && !/^unknown artist$/i.test(a.name.trim()));
+  const showAlbum = !isAddonTrack && hasRealAlbum;
+  const showArtist = !isAddonTrack && hasRealArtist;
   const fallbackQuery = [track.title, artistNames].filter(Boolean).join(' ');
 
   return (

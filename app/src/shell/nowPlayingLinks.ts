@@ -18,7 +18,6 @@ function searchHref(query: string): string {
 /** Resolves the track's album route, or null if the track does not belong to an album. */
 export async function resolveAlbumHref(videoId: string, album: AlbumRef | null): Promise<string | null> {
   if (album?.id) return albumHref(album.id)!;
-  if (videoId.startsWith('src:')) return null;
   const linked = await trackLinks(videoId);
   return albumHref(linked?.album?.id ?? null);
 }

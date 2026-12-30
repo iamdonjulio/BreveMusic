@@ -1,4 +1,4 @@
-import { ChevronRight, MoreHorizontal, Search, X } from 'lucide-react';
+import { ChevronRight, MoreHorizontal, Search, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import {
@@ -32,6 +32,7 @@ import {
   useDownloads,
   verifyDownloadedTrack,
 } from '@/playback/download';
+import { openReenrichAlbum } from '@/shell/ReenrichAlbumDialog';
 import { usePlayer } from '@/state/player';
 import { copyText, toast } from '@/state/toast';
 
@@ -107,13 +108,16 @@ function AlbumDownloadMenuRow({
   albumId,
   albumTitle,
   playableTracks,
+  kind = 'album',
   onClose,
 }: {
   albumId: string;
   albumTitle: string;
   playableTracks: Track[];
+  kind?: 'album' | 'playlist';
   onClose: () => void;
 }) {
+  const collectionLabel = kind === 'playlist' ? 'Playlist' : 'Album';
   const batch = useDownloads((s) => s.collections[albumId]);
   const active = useDownloads((s) => s.active);
   const downloaded = useDownloads((s) => s.downloaded);
@@ -161,7 +165,7 @@ function AlbumDownloadMenuRow({
             for (const t of inFlight) void cancelCloudTrackDownload(t.videoId);
           }}
         >
-          Cancel album download
+          Cancel {collectionLabel.toLowerCase()} download
         </MenuItem>
       );
     }
@@ -198,7 +202,7 @@ function AlbumDownloadMenuRow({
           );
         }}
       >
-        Download Album
+        Download {collectionLabel}
       </MenuItem>
     );
   }
@@ -234,7 +238,7 @@ function AlbumDownloadMenuRow({
             for (const t of inFlight) void cancelCloudTrackDownload(t.videoId);
           }}
         >
-          Cancel album download
+          Cancel {collectionLabel.toLowerCase()} download
         </MenuItem>
       );
     }
@@ -271,7 +275,7 @@ function AlbumDownloadMenuRow({
           );
         }}
       >
-        Download Album
+        Download {collectionLabel}
       </MenuItem>
     );
   }
@@ -335,6 +339,7 @@ function AlbumMenuItems({
   albumTitle,
   playableTracks,
   context,
+  kind,
   shareUrl,
   onClose,
 }: {
@@ -342,6 +347,7 @@ function AlbumMenuItems({
   albumTitle: string;
   playableTracks: Track[];
   context: ListContext;
+  kind: 'album' | 'playlist';
   shareUrl: string | null;
   onClose: () => void;
 }) {
@@ -400,8 +406,28 @@ function AlbumMenuItems({
         albumId={albumId}
         albumTitle={albumTitle}
         playableTracks={playableTracks}
+        kind={kind}
         onClose={onClose}
       />
+      {kind === 'album' && desktop?.metadata?.saveAlbum && playableTracks.length > 0 && (
+        <>
+          <MenuSeparator />
+          <MenuItem
+            icon={<Sparkles size={16} />}
+            onSelect={() => {
+              onClose();
+              openReenrichAlbum({
+                albumId,
+                albumTitle,
+                albumArtist: playableTracks[0]?.artists.map((a) => a.name).join(', ') ?? '',
+                trackIds: playableTracks.map((t) => t.videoId),
+              });
+            }}
+          >
+            Re-enrich Album
+          </MenuItem>
+        </>
+      )}
       {shareUrl && (
         <>
           <MenuSeparator />
@@ -657,6 +683,7 @@ export function AlbumActions({
             albumTitle={albumTitle}
             playableTracks={playableTracks}
             context={context}
+            kind={kind}
             shareUrl={shareUrl}
             onClose={closeMore}
           />

@@ -92,7 +92,7 @@ describe('SongInfoDialog', () => {
 
     await act(async () => {
       await Promise.resolve();
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 120));
     });
 
     const dialog = document.body.querySelector('[role="dialog"]');

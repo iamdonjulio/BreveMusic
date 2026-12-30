@@ -104,8 +104,8 @@ const DOWNLOADS_SOURCE = { title: 'Downloads', type: 'other' as const };
 const DOWNLOADS_CONTEXT: ListContext = { source: DOWNLOADS_SOURCE };
 const DOWNLOADS_TABLE_COLS =
   'grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,36fr)_minmax(0,22fr)_minmax(0,24fr)_minmax(0,18fr)]';
-const DOWNLOADS_SONG_CELL = 'flex h-full min-w-0 items-center gap-3';
-const DOWNLOADS_META_CELL = 'hidden h-full min-w-0 items-center pe-3 md:flex';
+const DOWNLOADS_SONG_CELL = 'flex h-full min-w-0 items-center gap-3 overflow-hidden';
+const DOWNLOADS_META_CELL = 'hidden h-full min-w-0 items-center overflow-hidden pe-3 md:flex';
 const DOWNLOADS_TIME_CELL = 'relative flex h-full min-w-0 items-center justify-end gap-2.5 pe-2 tabular-nums';
 
 export function formatFileSize(bytes: number): string {
@@ -538,6 +538,7 @@ export default function DownloadsPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [downloadsDir, setDownloadsDir] = useState('');
   const [sortAnchor, setSortAnchor] = useState<HTMLElement | null>(null);
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
 
@@ -556,6 +557,11 @@ export default function DownloadsPage() {
 
   useEffect(() => {
     void refreshDisk();
+    if (desktop?.cloudDownloads) {
+      void desktop.cloudDownloads.getDir().then((dir) => {
+        if (dir) setDownloadsDir(dir);
+      });
+    }
   }, [refreshDisk]);
 
   useEffect(() => {
@@ -1114,7 +1120,9 @@ export default function DownloadsPage() {
                   </div>
 
                   <div className={DOWNLOADS_META_CELL}>
-                    <ArtistLinks artists={entry.track.artists} className="truncate type-body text-secondary" />
+                    <div className="min-w-0 w-full truncate">
+                      <ArtistLinks artists={entry.track.artists} className="truncate type-body text-secondary" />
+                    </div>
                   </div>
 
                   <div className={DOWNLOADS_META_CELL}>
@@ -1122,13 +1130,16 @@ export default function DownloadsPage() {
                       albumHref(entry.track.album.id) ? (
                         <PrefetchLink
                           to={albumHref(entry.track.album.id)!}
+                          title={entry.track.album.name}
                           onClick={(e) => e.stopPropagation()}
-                          className="truncate type-body text-secondary hover:underline"
+                          className="block w-full min-w-0 truncate type-body text-secondary hover:underline"
                         >
                           {entry.track.album.name}
                         </PrefetchLink>
                       ) : (
-                        <span className="truncate type-body text-secondary">{entry.track.album.name}</span>
+                        <span className="block w-full min-w-0 truncate type-body text-secondary" title={entry.track.album.name}>
+                          {entry.track.album.name}
+                        </span>
                       )
                     ) : (
                       <span className="type-body text-tertiary">—</span>
@@ -1372,7 +1383,7 @@ export default function DownloadsPage() {
 
       {allEntries.length > 0 && (
         <footer className={detailFooter}>
-          <p>Stored locally in Music/BitChord</p>
+          <p>Stored locally in {downloadsDir || 'Breve Music'}</p>
         </footer>
       )}
 

@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import {
   isRcloneSourceId,
   isValidSourceId,
+  type SaveAlbumTagsRequest,
   type SourceConfigRecord,
   type SourceId,
   type SourcePlaybackState,
@@ -14,9 +15,10 @@ import { CloudDownloadManager } from '../downloads/manager';
 import { addLocalFolder, loadLocalConfig, removeLocalFolder, saveLocalConfig } from '../local/config';
 import { LOCAL_SRC_SCHEME, localStreamUrl } from '../local/indexer';
 import { handleLocalSourceRequest } from '../local/protocol';
-import { clearDiagnosticLog, getLastDiagnosticError, getLogFilePath, initDiagnosticLog, openDiagnosticLog } from '../logging/logger';
+import { clearDiagnosticLog, getLastDiagnosticError, getLogFilePath, initDiagnosticLog, logError, logInfo, logWarn, openDiagnosticLog } from '../logging/logger';
 import { enrichTrackMetadata } from '../metadata/enrich';
-import { readTrackDetailedTags, saveTrackTags } from '../metadata/writer';
+import { readTrackDetailedTags, saveAlbumTags, saveTrackTags } from '../metadata/writer';
+import { encodeRelativePath } from '../rclone/indexer';
 import {
   createRcloneSource,
   getRcloneSource,
@@ -56,9 +58,30 @@ export function getSourceRegistry(): SourceRegistry {
   return registryInstance;
 }
 
+async function resolveLiveRcloneStreamUrl(track: { source: SourceId; sourcePath: string; streamUrl: string }): Promise<string> {
+  if (!isRcloneSourceId(track.source)) return track.streamUrl;
+  const db = getLibraryDb();
+  const rclonePool = getSourceRegistry().rclonePool;
+  let status = rclonePool.getStatus(track.source);
+  if (!status.baseUrl) {
+    const src = getRcloneSource(db, track.source);
+    if (src?.enabled && src.remote.trim()) {
+      status = await rclonePool.start(src.id, resolveEffectiveRcloneConfig(db, src)).catch(() => status);
+    }
+  }
+  if (status.baseUrl) {
+    const base = status.baseUrl.replace(/\/+$/, '');
+    const rel = track.sourcePath.replace(/^\/+/, '');
+    return `${base}/${encodeRelativePath(rel)}`;
+  }
+  return track.streamUrl;
+}
+
 export function getDownloadManager(): CloudDownloadManager {
   if (!downloadManagerInstance) {
-    downloadManagerInstance = new CloudDownloadManager(getLibraryDb());
+    downloadManagerInstance = new CloudDownloadManager(getLibraryDb(), {
+      resolveStreamUrl: resolveLiveRcloneStreamUrl,
+    });
   }
   return downloadManagerInstance;
 }
@@ -384,7 +407,7 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
 
   // ---- Offline-first stream resolution & Cloud Downloads IPC -------------------
 
-  ipcMain.handle('bitchord-library:resolve-stream', (event, trackId: unknown) => {
+  ipcMain.handle('bitchord-library:resolve-stream', async (event, trackId: unknown) => {
     if (!fromPage(event) || typeof trackId !== 'string' || !trackId) return null;
     const track = db.getTrackById(trackId);
     if (!track) return null;
@@ -392,7 +415,11 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     if (downloadedPath) {
       return { url: localStreamUrl(trackId), isLocal: true, localPath: downloadedPath };
     }
-    return { url: track.streamUrl, isLocal: track.source === 'local', localPath: null };
+    if (track.source === 'local') {
+      return { url: localStreamUrl(trackId), isLocal: true, localPath: track.sourcePath };
+    }
+    const liveUrl = await resolveLiveRcloneStreamUrl(track);
+    return { url: liveUrl, isLocal: false, localPath: null };
   });
 
   ipcMain.handle('bitchord-cloud-downloads:list', (event) => {
@@ -465,18 +492,39 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     if (!fromPage(event) || typeof trackId !== 'string' || !edits || typeof edits !== 'object') {
       throw new Error('Invalid tag save request');
     }
-    return saveTrackTags(db, trackId, edits as Record<string, unknown>);
+    return saveTrackTags(db, trackId, edits as Record<string, unknown>, { background: true });
+  });
+
+  ipcMain.handle('bitchord-metadata:save-album', (event, req: unknown) => {
+    if (!fromPage(event) || !req || typeof req !== 'object') {
+      throw new Error('Invalid album tag save request');
+    }
+    const r = req as Partial<SaveAlbumTagsRequest>;
+    if (!r.albumId || !r.album) {
+      throw new Error('albumId and album are required');
+    }
+    return saveAlbumTags(db, r as SaveAlbumTagsRequest, { background: true });
   });
 
   ipcMain.handle('bitchord-metadata:enrich', (event, req: unknown) => {
     if (!fromPage(event) || !req || typeof req !== 'object') {
       throw new Error('Invalid enrich request');
     }
-    const r = req as { title?: string; artist?: string | null; album?: string | null; needArtwork?: boolean; needLyrics?: boolean };
+    const r = req as {
+      title?: string;
+      artist?: string | null;
+      album?: string | null;
+      releaseId?: string | null;
+      artworkUrl?: string | null;
+      needArtwork?: boolean;
+      needLyrics?: boolean;
+    };
     return enrichTrackMetadata({
       title: String(r.title ?? ''),
       artist: r.artist ?? null,
       album: r.album ?? null,
+      releaseId: r.releaseId ?? null,
+      artworkUrl: r.artworkUrl ?? null,
       needArtwork: r.needArtwork,
       needLyrics: r.needLyrics,
     });
@@ -494,5 +542,74 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
 
   ipcMain.handle('bitchord-logs:info', (event) => {
     return fromPage(event) ? { path: getLogFilePath(), lastError: getLastDiagnosticError() } : null;
+  });
+
+  ipcMain.handle('bitchord-logs:write', (event, level: unknown, scope: unknown, message: unknown) => {
+    if (!fromPage(event) || typeof message !== 'string') return false;
+    const s = typeof scope === 'string' && scope ? scope : 'app';
+    if (level === 'ERROR') logError(s, message);
+    else if (level === 'WARN') logWarn(s, message);
+    else logInfo(s, message);
+    return true;
+  });
+
+  // ---- Local SQLite Playlists IPC ----------------------------------------------
+
+  ipcMain.handle('bitchord-playlists:list', (event) => {
+    return fromPage(event) ? db.listPlaylists() : [];
+  });
+
+  ipcMain.handle('bitchord-playlists:get', (event, id: unknown) => {
+    if (!fromPage(event) || typeof id !== 'string') return null;
+    return db.getPlaylistDetail(id);
+  });
+
+  ipcMain.handle('bitchord-playlists:create', (event, title: unknown, trackIds: unknown, description: unknown) => {
+    if (!fromPage(event) || typeof title !== 'string') return null;
+    const ids = Array.isArray(trackIds) ? trackIds.filter((x): x is string => typeof x === 'string') : [];
+    const desc = typeof description === 'string' ? description : '';
+    return db.createPlaylist(title, ids, desc);
+  });
+
+  ipcMain.handle('bitchord-playlists:add-tracks', (event, playlistId: unknown, trackIds: unknown) => {
+    if (!fromPage(event) || typeof playlistId !== 'string' || !Array.isArray(trackIds)) return false;
+    db.addToPlaylist(playlistId, trackIds.filter((x): x is string => typeof x === 'string'));
+    return true;
+  });
+
+  ipcMain.handle('bitchord-playlists:remove-track', (event, playlistId: unknown, trackId: unknown) => {
+    if (!fromPage(event) || typeof playlistId !== 'string' || typeof trackId !== 'string') return false;
+    return db.removeFromPlaylist(playlistId, trackId);
+  });
+
+  ipcMain.handle('bitchord-playlists:delete', (event, playlistId: unknown) => {
+    if (!fromPage(event) || typeof playlistId !== 'string') return false;
+    return db.deletePlaylist(playlistId);
+  });
+
+  ipcMain.handle('bitchord-library:record-play', (event, trackId: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string') return false;
+    db.recordPlay(trackId);
+    return true;
+  });
+
+  ipcMain.handle('bitchord-library:recently-played', (event, limit: unknown) => {
+    if (!fromPage(event)) return [];
+    const n = typeof limit === 'number' && Number.isFinite(limit) ? limit : 30;
+    return db.getRecentlyPlayed(n);
+  });
+
+  ipcMain.handle('bitchord-library:is-liked', (event, trackId: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string') return false;
+    return db.isTrackLiked(trackId);
+  });
+
+  ipcMain.handle('bitchord-library:set-liked', (event, trackId: unknown, liked: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string') return false;
+    return db.setTrackLiked(trackId, Boolean(liked));
+  });
+
+  ipcMain.handle('bitchord-library:liked-ids', (event) => {
+    return fromPage(event) ? db.getLikedTrackIds() : [];
   });
 }

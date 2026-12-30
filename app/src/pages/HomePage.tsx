@@ -1,21 +1,27 @@
-import { useEffect, useRef } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef } from 'react';
 import { PageHeader } from '@/components/PageHeader';
+import { CircleLockup, SquareLockup } from '@/components/music/Lockups';
 import { Shelves, TrackShelf } from '@/components/music/ShelfView';
 import { LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
-import { useHome, useLibrary, useYouTubeReady } from '@/data/music/queries';
+import { TrackList } from '@/components/music/TrackList';
+import {
+  sourceAlbumToMusicItem,
+  sourceArtistToMusicItem,
+  sourceTrackToUiTrack,
+} from '@/data/music/sourceAdapter';
+import { useHome, useLibrary, useLibraryPlaylists, useYouTubeReady } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
+import { desktop } from '@/desktop';
 import { HomeSkeleton } from '@/skeletons/PageSkeletons';
 import { ShelfSkeleton } from '@/skeletons/ShelfSkeleton';
+import { useGlobalSearch } from '@/state/search';
+import { seeAllGrid, seeAllTracks } from './pageStyles';
 
 const RECENT_TITLE = 'Recently Played';
 const RECENT_LIMIT = 20;
 const RECENT_SOURCE = { title: RECENT_TITLE, type: 'home' as const };
 
-/**
- * The account's listening history, newest first, one row per song
- * (YtMusicRepository.recentlyPlayed): the first 20, signed in only. The same
- * query as Library's Recently Played, so either page warms the other.
- */
 function useRecentlyPlayed(): Track[] {
   const history = useLibrary('recent');
   const first = history.data?.pages[0]?.data.tracks ?? [];
@@ -23,16 +29,47 @@ function useRecentlyPlayed(): Track[] {
   return first.filter((t) => !seen.has(t.videoId) && seen.add(t.videoId)).slice(0, RECENT_LIMIT);
 }
 
-/** YouTube Music's home feed, as Apple's Home: shelf after shelf, more as you scroll. */
 export default function HomePage() {
   const { missing } = useYouTubeReady();
   const home = useHome();
   const recent = useRecentlyPlayed();
+  const playlists = useLibraryPlaylists();
   const sentinel = useRef<HTMLDivElement>(null);
 
-  // Loads the next shelves before the bottom comes into view; after a failed
-  // page it waits for Try Again rather than retrying on every scroll.
+  const query = useGlobalSearch((s) => s.query);
+  const trimmedQuery = query.trim();
+
+  const searchResults = useQuery({
+    queryKey: ['music', 'home-search', trimmedQuery],
+    queryFn: () =>
+      desktop?.library
+        ? desktop.library.search(trimmedQuery)
+        : Promise.resolve({ tracks: [], albums: [], artists: [] }),
+    enabled: trimmedQuery.length > 0,
+    staleTime: 15_000,
+  });
+
+  const matchingPlaylists = useMemo(() => {
+    if (!trimmedQuery) return [];
+    const needle = trimmedQuery.toLowerCase();
+    return (playlists.data ?? []).filter((p) => p.title.toLowerCase().includes(needle));
+  }, [playlists.data, trimmedQuery]);
+
+  const matchingTracks = useMemo(
+    () => (searchResults.data?.tracks ?? []).map(sourceTrackToUiTrack),
+    [searchResults.data?.tracks],
+  );
+  const matchingAlbums = useMemo(
+    () => (searchResults.data?.albums ?? []).map(sourceAlbumToMusicItem),
+    [searchResults.data?.albums],
+  );
+  const matchingArtists = useMemo(
+    () => (searchResults.data?.artists ?? []).map(sourceArtistToMusicItem),
+    [searchResults.data?.artists],
+  );
+
   useEffect(() => {
+    if (trimmedQuery) return;
     const el = sentinel.current;
     if (!el || !home.hasNextPage || home.isFetchNextPageError) return;
     const observer = new IntersectionObserver(
@@ -43,7 +80,7 @@ export default function HomePage() {
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [home.hasNextPage, home.isFetchingNextPage, home.isFetchNextPageError, home.fetchNextPage]);
+  }, [trimmedQuery, home.hasNextPage, home.isFetchingNextPage, home.isFetchNextPageError, home.fetchNextPage]);
 
   if (missing) {
     return (
@@ -53,7 +90,6 @@ export default function HomePage() {
       </>
     );
   }
-  // Only a failed first page replaces the feed; a later one is shown under it.
   if (home.isError && !home.data) {
     return (
       <>
@@ -64,18 +100,89 @@ export default function HomePage() {
   }
   if (!home.data) return <HomeSkeleton />;
 
-  // YouTube's feed can carry its own, older Recently Played; the history wins, as on the phone.
   const shelves = home.data.pages
     .flatMap((page) => page.data)
     .filter((shelf) => !(recent.length > 0 && shelf.title.trim().toLowerCase() === RECENT_TITLE.toLowerCase()));
+
+  const hasSearchHits =
+    matchingTracks.length > 0 ||
+    matchingAlbums.length > 0 ||
+    matchingArtists.length > 0 ||
+    matchingPlaylists.length > 0;
+
   return (
     <>
-      <PageHeader title="Home" />
-      {recent.length > 0 && <TrackShelf title={RECENT_TITLE} to="/library/recent" tracks={recent} source={RECENT_SOURCE} />}
-      <Shelves shelves={shelves} />
-      <div ref={sentinel} />
-      {home.isFetchingNextPage && <ShelfSkeleton kind="square" />}
-      {home.isFetchNextPageError && <LoadMoreError onRetry={() => void home.fetchNextPage()} />}
+      <PageHeader title={trimmedQuery ? `Results for “${trimmedQuery}”` : 'Home'} />
+
+      {trimmedQuery ? (
+        <div className="pb-10">
+          {!searchResults.isPending && !hasSearchHits && (
+            <p className="mx-(--body-gutter) py-10 text-center type-body text-secondary">
+              No results found for “{trimmedQuery}”
+            </p>
+          )}
+
+          {matchingTracks.length > 0 && (
+            <section className="mb-8">
+              <h2 className="mx-(--body-gutter) mb-2 type-title-2-emphasized text-primary">Songs</h2>
+              <div className={seeAllTracks}>
+                <TrackList
+                  tracks={matchingTracks}
+                  variant="playlist"
+                  source={{ title: `Search: ${trimmedQuery}`, type: 'other' }}
+                />
+              </div>
+            </section>
+          )}
+
+          {matchingAlbums.length > 0 && (
+            <section className="mb-8">
+              <h2 className="mx-(--body-gutter) mb-3 type-title-2-emphasized text-primary">Albums</h2>
+              <ul className={seeAllGrid}>
+                {matchingAlbums.map((item) => (
+                  <li key={item.id}>
+                    <SquareLockup item={item} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {matchingArtists.length > 0 && (
+            <section className="mb-8">
+              <h2 className="mx-(--body-gutter) mb-3 type-title-2-emphasized text-primary">Artists</h2>
+              <ul className={seeAllGrid}>
+                {matchingArtists.map((item) => (
+                  <li key={item.id}>
+                    <CircleLockup item={item} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {matchingPlaylists.length > 0 && (
+            <section className="mb-8">
+              <h2 className="mx-(--body-gutter) mb-3 type-title-2-emphasized text-primary">Playlists</h2>
+              <ul className={seeAllGrid}>
+                {matchingPlaylists.map((item) => (
+                  <li key={item.id}>
+                    <SquareLockup item={item} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+      ) : (
+        <>
+          {recent.length > 0 && <TrackShelf title={RECENT_TITLE} to="/library/recent" tracks={recent} source={RECENT_SOURCE} />}
+          <Shelves shelves={shelves} />
+          <div ref={sentinel} />
+          {home.isFetchingNextPage && <ShelfSkeleton kind="square" />}
+          {home.isFetchNextPageError && <LoadMoreError onRetry={() => void home.fetchNextPage()} />}
+        </>
+      )}
     </>
   );
 }

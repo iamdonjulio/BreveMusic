@@ -1,7 +1,11 @@
-import { ArrowUpRight, CircleArrowDown, ListMusic, Settings } from 'lucide-react';
-import type { CSSProperties, MouseEvent } from 'react';
+import { ArrowUpRight, CircleArrowDown, Heart, ListMusic, Plus, Settings, Trash2 } from 'lucide-react';
+import { useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { PrefetchLink, PrefetchNavLink } from '@/components/PrefetchLink';
+import { queryClient } from '@/lib/queryClient';
+import { toast } from '@/state/toast';
+import { initCloudDownloadsSync, useCloudDownloads } from '@/playback/cloudDownloadsStore';
 import { LogoMark } from '@/components/icons/LogoMark';
 import {
   AlbumsIcon,
@@ -10,7 +14,6 @@ import {
   DownloadsNavIcon,
   HomeIcon,
   RecentlyAddedIcon,
-  SearchIcon,
   SongsIcon,
   type NavIconProps,
 } from '@/components/icons/NavIcons';
@@ -24,6 +27,7 @@ import { LIBRARY_SECTIONS, type LibrarySection } from '@/data/music/library';
 import { useLibraryPlaylists, useSignedIn } from '@/data/music/queries';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
+import { openCreatePlaylist } from './CreatePlaylistDialog';
 import { openUpdateDialog, useSoftwareUpdate } from './softwareUpdate';
 import {
   getLastNonSettingsHref,
@@ -39,7 +43,6 @@ interface NavItem {
 }
 
 const PRIMARY: NavItem[] = [
-  { to: '/search', label: 'Search', Icon: SearchIcon },
   { to: '/home', label: 'Home', Icon: HomeIcon },
 ];
 
@@ -112,7 +115,15 @@ function SectionNavLink({
   );
 }
 
-function NavList({ items, onNavigate }: { items: NavItem[]; onNavigate: () => void }) {
+function NavList({
+  items,
+  onNavigate,
+  pendingDownloads = 0,
+}: {
+  items: NavItem[];
+  onNavigate: () => void;
+  pendingDownloads?: number;
+}) {
   return (
     <ul className={list}>
       {items.map(({ to, label, Icon }) => (
@@ -120,6 +131,14 @@ function NavList({ items, onNavigate }: { items: NavItem[]; onNavigate: () => vo
           <SectionNavLink to={to} className={item} onNavigate={onNavigate}>
             <Icon size={24} className={icon} />
             <span className={navLabel}>{label}</span>
+            {to === '/downloads' && pendingDownloads > 0 && (
+              <span
+                className="ml-auto rounded-pill bg-key px-1.5 py-0.5 text-[11px] leading-none font-semibold text-white tabular-nums"
+                aria-label={`${pendingDownloads} pending downloads`}
+              >
+                {pendingDownloads}
+              </span>
+            )}
           </SectionNavLink>
         </li>
       ))}
@@ -128,15 +147,29 @@ function NavList({ items, onNavigate }: { items: NavItem[]; onNavigate: () => vo
 }
 
 /** Library and Playlists (report §1), once YouTube requests are made as the user. */
-function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
+function LibraryNav({ onNavigate, pendingDownloads }: { onNavigate: () => void; pendingDownloads: number }) {
   const playlists = useLibraryPlaylists();
   const activeSource = usePlayer((s) => (s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null));
   const playing = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
+  const navigate = useNavigate();
+  const location = useLocation();
   return (
     <>
       <h2 className={sectionHeader}>Library</h2>
-      <NavList items={LIBRARY} onNavigate={onNavigate} />
-      <h2 className={sectionHeader}>Playlists</h2>
+      <NavList items={LIBRARY} onNavigate={onNavigate} pendingDownloads={pendingDownloads} />
+      <div className="mt-4 flex items-center justify-between px-2 py-1">
+        <h2 className="type-callout-emphasized text-secondary">Playlists</h2>
+        <button
+          type="button"
+          className="grid size-6 place-items-center rounded-full text-secondary transition-colors hover:bg-quinary hover:text-primary"
+          aria-label="New Playlist"
+          title="New Playlist"
+          onClick={openCreatePlaylist}
+        >
+          <Plus size={15} strokeWidth={2.2} />
+        </button>
+      </div>
       <ul className={list}>
         <li>
           <SectionNavLink to="/library/playlists" className={item} onNavigate={onNavigate}>
@@ -147,11 +180,13 @@ function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
         {playlists.data?.map((playlist) => {
           const isCurrent = isQueueSourceCurrent(activeSource, 'playlist', playlist.id);
           return (
-            <li key={playlist.id}>
+            <li key={playlist.id} className="group/pl relative">
               <SectionNavLink to={hrefFor(playlist) ?? '/library/playlists'} className={item} onNavigate={onNavigate}>
                 <span className={playlist.thumbnail ? 'size-6 flex-none overflow-hidden rounded-[6px]' : icon}>
                   {playlist.thumbnail ? (
                     <Artwork src={playlist.thumbnail} displayWidth={48} radius="6px" />
+                  ) : playlist.id === 'LM' ? (
+                    <Heart size={16} strokeWidth={2} className="text-key" />
                   ) : (
                     <ListMusic size={17} strokeWidth={1.8} />
                   )}
@@ -165,10 +200,48 @@ function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
                   />
                 )}
               </SectionNavLink>
+              {playlist.id.startsWith('pl_') && (
+                <button
+                  type="button"
+                  aria-label={`Delete ${playlist.title}`}
+                  title="Delete playlist"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDeleteTarget({ id: playlist.id, title: playlist.title });
+                  }}
+                  className="absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center rounded-full text-secondary opacity-0 transition-opacity group-hover/pl:opacity-100 hover:bg-quaternary hover:text-red"
+                >
+                  <Trash2 size={13} />
+                </button>
+              )}
             </li>
           );
         })}
       </ul>
+      {deleteTarget && (
+        <ConfirmDialog
+          title={`Delete “${deleteTarget.title}”?`}
+          confirmLabel="Delete"
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={() => {
+            const target = deleteTarget;
+            setDeleteTarget(null);
+            void desktop?.playlists?.delete(target.id).then(async () => {
+              await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ['music', 'library', 'sidebar-playlists'] }),
+                queryClient.invalidateQueries({ queryKey: ['music', 'library', 'playlists'] }),
+              ]);
+              toast(`Deleted "${target.title}"`);
+              if (location.pathname === `/playlist/${target.id}`) {
+                navigate('/library/playlists');
+              }
+            });
+          }}
+        >
+          This removes the playlist from your Breve library.
+        </ConfirmDialog>
+      )}
     </>
   );
 }
@@ -188,6 +261,13 @@ export function Sidebar() {
   const setDrawerOpen = useUi((s) => s.setDrawerOpen);
   const softwareUpdate = useSoftwareUpdate();
   const signedIn = useSignedIn();
+  const cloudItems = useCloudDownloads((s) => s.items);
+  const pendingDownloads = cloudItems.filter((i) => i.status === 'queued' || i.status === 'downloading').length;
+
+  useEffect(() => {
+    initCloudDownloadsSync();
+  }, []);
+
   const close = () => setDrawerOpen(false);
   const inSettings = isSettingsPath(location.pathname);
 
@@ -224,11 +304,11 @@ export function Sidebar() {
         <div className="relative z-1 min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-1 [mask-image:linear-gradient(180deg,transparent_0%,#000_10px,#000_calc(100%-12px),transparent_100%)] [scrollbar-width:none]">
           <NavList items={PRIMARY} onNavigate={close} />
           {signedIn ? (
-            <LibraryNav onNavigate={close} />
+            <LibraryNav onNavigate={close} pendingDownloads={pendingDownloads} />
           ) : (
             <>
               <h2 className={sectionHeader}>Library</h2>
-              <NavList items={DOWNLOADS_ONLY} onNavigate={close} />
+              <NavList items={DOWNLOADS_ONLY} onNavigate={close} pendingDownloads={pendingDownloads} />
             </>
           )}
         </div>

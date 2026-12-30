@@ -1,3 +1,4 @@
+import { queryClient } from '@/lib/queryClient';
 import { resolveLocalDownload } from '@/playback/downloadedStore';
 import {
   clearExclusiveFallbackReason,
@@ -255,6 +256,11 @@ export class YouTubeEngine {
           this.exclusivePaused = !autoplay;
           this.exclusiveTimeSec = startSec;
           this.exclusiveDurationSec = libraryTrack?.duration || meta?.durationSec || 0;
+          if (autoplay) {
+            void desktop?.library?.recordPlay?.(videoId).then(() => {
+              void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'recent'] });
+            });
+          }
           return {
             videoId,
             title: libraryTrack?.title || meta?.title || 'Track',
@@ -282,7 +288,23 @@ export class YouTubeEngine {
 
       this.audio.src = playableUrl;
       if (startSec > 0) this.audio.currentTime = startSec;
-      if (autoplay) await this.audio.play();
+      if (autoplay) {
+        try {
+          await this.audio.play();
+          void desktop?.library?.recordPlay?.(videoId).then(() => {
+            void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'recent'] });
+          });
+        } catch (playErr) {
+          const mediaErr = this.audio.error;
+          const errMsg = playErr instanceof Error ? playErr.message : String(playErr);
+          void desktop?.logs?.write?.(
+            'ERROR',
+            'playback',
+            `track=${videoId} format=${libraryTrack?.format ?? 'unknown'} url=${playableUrl} mediaError=${mediaErr?.code ?? 'none'}:${mediaErr?.message ?? ''} err=${errMsg}`,
+          );
+          throw playErr;
+        }
+      }
 
       return {
         videoId,

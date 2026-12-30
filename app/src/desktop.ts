@@ -6,6 +6,8 @@ import type {
   EditableTrackTags,
   EnrichTagsRequest,
   EnrichTagsResult,
+  SaveAlbumTagsRequest,
+  SaveAlbumTagsResult,
   SaveTrackTagsResult,
   ScanProgress,
   ScanResult,
@@ -15,6 +17,7 @@ import type {
   SourceHealth,
   SourceId,
   SourcePlaybackState,
+  SourcePlaylist,
   SourceTrack,
 } from '@bitchord/shared/sources';
 import type { Track } from '@/data/music/types';
@@ -304,6 +307,11 @@ interface DesktopApi {
     scan(sourceId: SourceId, options?: { force?: boolean }): Promise<ScanResult | null>;
     health(sourceId: SourceId): Promise<SourceHealth>;
     resolveStream?(trackId: string): Promise<{ url: string; isLocal: boolean; localPath: string | null } | null>;
+    recordPlay?(trackId: string): Promise<boolean>;
+    recentlyPlayed?(limit?: number): Promise<SourceTrack[]>;
+    isLiked?(trackId: string): Promise<boolean>;
+    setLiked?(trackId: string, liked: boolean): Promise<boolean>;
+    likedIds?(): Promise<string[]>;
     onScanProgress(callback: (progress: ScanProgress) => void): () => void;
   };
   /** SQLite-backed cloud-to-local download queue & offline files (desktop/src/downloads/manager.ts). */
@@ -325,6 +333,7 @@ interface DesktopApi {
   metadata?: {
     read(trackId: string): Promise<DetailedTrackTags | null>;
     save(trackId: string, edits: EditableTrackTags): Promise<SaveTrackTagsResult>;
+    saveAlbum?(req: SaveAlbumTagsRequest): Promise<SaveAlbumTagsResult>;
     enrich?(req: EnrichTagsRequest): Promise<EnrichTagsResult>;
   };
   /** Rotating diagnostic log (desktop/src/logging/logger.ts). */
@@ -332,6 +341,16 @@ interface DesktopApi {
     open(): Promise<boolean>;
     clear(): Promise<boolean>;
     info(): Promise<{ path: string; lastError: string | null } | null>;
+    write?(level: 'INFO' | 'WARN' | 'ERROR', scope: string, message: string): Promise<boolean>;
+  };
+  /** Local SQLite playlists (desktop/src/library/db.ts). */
+  playlists?: {
+    list(): Promise<SourcePlaylist[]>;
+    get(id: string): Promise<{ playlist: SourcePlaylist; tracks: SourceTrack[] } | null>;
+    create(title: string, trackIds?: string[], description?: string): Promise<SourcePlaylist | null>;
+    addTracks(playlistId: string, trackIds: string[]): Promise<boolean>;
+    removeTrack(playlistId: string, trackId: string): Promise<boolean>;
+    delete(playlistId: string): Promise<boolean>;
   };
   /** Local folder library source (desktop/src/local/). */
   local?: {

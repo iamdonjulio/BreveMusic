@@ -1,4 +1,5 @@
-﻿import { ChevronDown, Maximize, Minimize } from 'lucide-react';
+﻿import { useQuery } from '@tanstack/react-query';
+import { ChevronDown, Maximize, Minimize } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router';
 import {
@@ -756,6 +757,15 @@ export function FullScreenPlayer() {
     pullCleanupRef.current = cleanupListeners;
   };
 
+  const baseArtworkUrl = nowPlaying?.artworkUrl || track?.thumbnail || null;
+  const fallbackTrackQuery = useQuery({
+    queryKey: ['music', 'track-artwork', nowPlaying?.videoId ?? ''],
+    queryFn: () => desktop!.library!.track(nowPlaying!.videoId),
+    enabled: Boolean(nowPlaying?.videoId && !baseArtworkUrl && desktop?.library?.track),
+    staleTime: 30_000,
+  });
+  const resolvedArtworkUrl = baseArtworkUrl || fallbackTrackQuery.data?.artworkPath || null;
+
   // Nothing left to show once the queue ends.
   useEffect(() => {
     if (!nowPlaying) finishCloseFullScreen();
@@ -764,6 +774,8 @@ export function FullScreenPlayer() {
   if (!nowPlaying) return null;
   const { videoId, title, artist } = nowPlaying;
   const album = track?.album ?? null;
+  const artistText = artist?.trim() || '';
+  const albumText = album?.name?.trim() || '';
   // When a video plays, clicking Lyrics keeps the video full-screen (theater mode)
   // and slides a floating frosted-glass Lyrics panel over the right side. Songs keep the two-column layout.
   const videoLyricsOpen = video && showLyrics;
@@ -809,7 +821,7 @@ export function FullScreenPlayer() {
         onKeyDown={wake}
       >
       <MeshBackdrop
-        artworkUrl={nowPlaying.artworkUrl}
+        artworkUrl={resolvedArtworkUrl}
         playing={playing && !theater}
         active={settled && !theater}
         paused={isClosing}
@@ -899,13 +911,13 @@ export function FullScreenPlayer() {
                   video ? ' aspect-video overflow-hidden bg-black' : ' aspect-square'
                 }${playing ? '' : ' scale-92'}`}
               >
-                {nowPlaying.artworkUrl && (
+                {resolvedArtworkUrl && (
                   <>
                     {blurReady && !isClosing && !video && (
                       <img
-                        key={`glow-${nowPlaying.artworkUrl}`}
+                        key={`glow-${resolvedArtworkUrl}`}
                         className={`${artworkLayer} -z-1 translate-y-2 scale-96 blur-[20px] saturate-200 data-loaded:opacity-40`}
-                        src={sizedArtwork(nowPlaying.artworkUrl, 60)}
+                        src={sizedArtwork(resolvedArtworkUrl, 60)}
                         alt=""
                         referrerPolicy="no-referrer"
                         decoding="async"
@@ -914,18 +926,18 @@ export function FullScreenPlayer() {
                     )}
                     {/* Cached 34px thumbnail as base layer until the 600px cover decodes. */}
                     <img
-                      src={sizedArtwork(nowPlaying.artworkUrl, 34)}
+                      src={sizedArtwork(resolvedArtworkUrl, 34)}
                       alt=""
                       referrerPolicy="no-referrer"
                       className="absolute inset-0 size-full rounded-[inherit] object-cover"
                     />
                     <img
-                      key={nowPlaying.artworkUrl}
+                      key={resolvedArtworkUrl}
                       ref={(img) => {
                         if (img && img.complete && img.naturalWidth > 0) img.setAttribute('data-loaded', '');
                       }}
                       className={`${artworkLayer} data-loaded:opacity-100`}
-                      src={highestArtwork(nowPlaying.artworkUrl)}
+                      src={highestArtwork(resolvedArtworkUrl)}
                       alt=""
                       referrerPolicy="no-referrer"
                       decoding="async"
@@ -961,24 +973,24 @@ export function FullScreenPlayer() {
                 </PageLink>
                 {track?.explicit && <ExplicitBadge size={14} />}
               </div>
-              <div className="flex min-w-0 items-center type-title-3 text-secondary">
-                {artist && (
-                  <span className="min-w-0 shrink-0 max-w-[55%] truncate">
+              <div className="flex min-w-0 items-center gap-1.5 type-title-3 text-secondary">
+                {artistText && (
+                  <span className="min-w-0 truncate">
                     <Credits videoId={videoId} line={artist} artists={track?.artists ?? []} className={pageLink} />
                   </span>
                 )}
-                {artist && album?.name && (
-                  <span aria-hidden="true" className="mx-1 shrink-0 text-[1.2em] font-semibold leading-none">
+                {artistText && albumText && (
+                  <span aria-hidden="true" className="shrink-0 text-[1.2em] font-semibold leading-none">
                     ·
                   </span>
                 )}
-                {album?.name && (
+                {albumText && (
                   <PageLink
                     className={`min-w-0 truncate ${pageLink}`}
-                    href={albumHref(album.id ?? null)}
+                    href={albumHref(album?.id ?? null)}
                     resolve={() => albumPageFor(videoId, album, [title, artist].filter(Boolean).join(' '))}
                   >
-                    {album.name}
+                    {albumText}
                   </PageLink>
                 )}
               </div>

@@ -48,9 +48,10 @@ export function Menu({
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const revealAnchorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [closing, setClosing] = useState(false);
+  const [effectivePlacement, setEffectivePlacement] = useState<MenuPlacement>(placement);
 
-  // Anchor the menu's corner directly onto the trigger button so the circle expands out of its exact spot.
-  const [position] = useState<React.CSSProperties>(() => {
+  // Anchor the menu's corner directly onto the trigger button, flipping upward if near the bottom edge.
+  const [position, setPosition] = useState<React.CSSProperties>(() => {
     const rect = anchor.getBoundingClientRect();
     const pad = 8;
     const width = matchWidth ? { minWidth: rect.width } : {};
@@ -68,6 +69,42 @@ export function Menu({
     }
     return { right: Math.max(pad, window.innerWidth - rect.right), top, maxHeight: window.innerHeight - top - pad, ...width };
   });
+
+  useLayoutEffect(() => {
+    const el = panel.current;
+    if (!el) return;
+    const rect = anchor.getBoundingClientRect();
+    const menuH = el.scrollHeight || el.offsetHeight;
+    const menuW = el.offsetWidth;
+    const pad = 8;
+    const width = matchWidth ? { minWidth: rect.width } : {};
+
+    let nextPlacement = placement;
+    const spaceBelow = window.innerHeight - rect.top - pad;
+    const spaceAbove = rect.bottom - pad;
+    if (placement.startsWith('below-') && menuH > spaceBelow && spaceAbove > spaceBelow) {
+      nextPlacement = placement === 'below-start' ? 'above-start' : 'above-end';
+    }
+    setEffectivePlacement(nextPlacement);
+
+    if (nextPlacement === 'above-start') {
+      const bottom = Math.max(pad, window.innerHeight - rect.bottom);
+      const left = Math.min(Math.max(pad, rect.left), Math.max(pad, window.innerWidth - menuW - pad));
+      setPosition({ left, bottom, maxHeight: window.innerHeight - bottom - pad, ...width });
+    } else if (nextPlacement === 'above-end') {
+      const bottom = Math.max(pad, window.innerHeight - rect.bottom);
+      const right = Math.min(Math.max(pad, window.innerWidth - rect.right), Math.max(pad, window.innerWidth - menuW - pad));
+      setPosition({ right, bottom, maxHeight: window.innerHeight - bottom - pad, ...width });
+    } else if (nextPlacement === 'below-start') {
+      const top = Math.max(pad, rect.top);
+      const left = Math.min(Math.max(pad, rect.left), Math.max(pad, window.innerWidth - menuW - pad));
+      setPosition({ left, top, maxHeight: window.innerHeight - top - pad, ...width });
+    } else {
+      const top = Math.max(pad, rect.top);
+      const right = Math.min(Math.max(pad, window.innerWidth - rect.right), Math.max(pad, window.innerWidth - menuW - pad));
+      setPosition({ right, top, maxHeight: window.innerHeight - top - pad, ...width });
+    }
+  }, [anchor, placement, matchWidth]);
 
   const requestClose = useCallback(
     (refocus = false) => {
@@ -270,7 +307,7 @@ export function Menu({
         role="menu"
         aria-label={label}
       >
-        <div ref={content} style={{ transformOrigin: originFor(placement) }}>
+        <div ref={content} style={{ transformOrigin: originFor(effectivePlacement) }}>
           {children}
         </div>
       </div>

@@ -50,6 +50,8 @@ export interface SourceTrack {
   lyrics?: string | null;
   /** True when user-edited in Breve so rescans preserve user metadata/artwork. */
   metadataLocked?: boolean;
+  /** Background file tag writeback status. */
+  tagSyncStatus?: 'pending' | 'synced' | 'failed' | null;
   /** Optional custom cover art URI saved by user when file tags cannot be written. */
   customCoverPath?: string | null;
 }
@@ -169,16 +171,63 @@ export interface DetailedTrackTags {
 export interface SaveTrackTagsResult {
   track: SourceTrack;
   tags: DetailedTrackTags;
-  storage: 'file-and-library' | 'library-only';
+  storage: 'file-and-library' | 'library-only' | 'pending-sync';
   warning?: string | null;
 }
+
+export interface SaveAlbumTagsRequest {
+  albumId: string;
+  trackIds?: string[];
+  album: string;
+  albumArtist?: string | null;
+  artist?: string | null;
+  year?: number | null;
+  label?: string | null;
+  releaseMbid?: string | null;
+  artworkDataUrl?: string | null;
+  overwriteLocked?: boolean;
+}
+
+export interface SaveAlbumTagsResult {
+  updatedCount: number;
+  skippedLockedCount: number;
+  albumId: string;
+  tracks: SourceTrack[];
+}
+
+export type EnrichSource = 'musicbrainz' | 'itunes' | 'deezer';
 
 export interface EnrichTagsRequest {
   title: string;
   artist?: string | null;
   album?: string | null;
+  releaseId?: string | null;
+  artworkUrl?: string | null;
   needArtwork?: boolean;
   needLyrics?: boolean;
+}
+
+export interface EnrichCandidate {
+  id: string;
+  source?: EnrichSource;
+  title: string;
+  artist: string | null;
+  year: string | null;
+  format: string | null;
+  label: string | null;
+  artworkUrl: string | null;
+  highResArtworkUrl?: string | null;
+}
+
+export interface SourcePlaylist {
+  id: string;
+  title: string;
+  description: string | null;
+  artworkPath: string | null;
+  trackCount: number;
+  duration: number;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface EnrichTagsResult {
@@ -187,6 +236,7 @@ export interface EnrichTagsResult {
   queryUsed: string | null;
   statusMessage: string;
   error?: string | null;
+  candidates?: EnrichCandidate[];
   fields: {
     artist?: string | null;
     album?: string | null;

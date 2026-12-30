@@ -537,6 +537,8 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
           })
           .finally(() => {
             void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'songs'] });
+            void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'sidebar-playlists'] });
+            void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'playlists'] });
             void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', LIKED_MUSIC_PLAYLIST] });
             void queryClient.invalidateQueries({ queryKey: ['music', 'playlist', `VL${LIKED_MUSIC_PLAYLIST}`] });
           });

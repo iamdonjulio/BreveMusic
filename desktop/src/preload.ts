@@ -155,6 +155,11 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
       ipcRenderer.invoke('bitchord-library:scan', sourceId, options),
     health: (sourceId: string) => ipcRenderer.invoke('bitchord-library:health', sourceId),
     resolveStream: (trackId: string) => ipcRenderer.invoke('bitchord-library:resolve-stream', trackId),
+    recordPlay: (trackId: string) => ipcRenderer.invoke('bitchord-library:record-play', trackId),
+    recentlyPlayed: (limit?: number) => ipcRenderer.invoke('bitchord-library:recently-played', limit),
+    isLiked: (trackId: string) => ipcRenderer.invoke('bitchord-library:is-liked', trackId),
+    setLiked: (trackId: string, liked: boolean) => ipcRenderer.invoke('bitchord-library:set-liked', trackId, liked),
+    likedIds: () => ipcRenderer.invoke('bitchord-library:liked-ids'),
     onScanProgress: (callback: (progress: unknown) => void) => {
       const handler = (_event: unknown, value: unknown) => callback(value);
       ipcRenderer.on('bitchord-library:scan-progress', handler);
@@ -204,12 +209,26 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
   metadata: {
     read: (trackId: string) => ipcRenderer.invoke('bitchord-metadata:read', trackId),
     save: (trackId: string, edits: unknown) => ipcRenderer.invoke('bitchord-metadata:save', trackId, edits),
+    saveAlbum: (req: unknown) => ipcRenderer.invoke('bitchord-metadata:save-album', req),
     enrich: (req: unknown) => ipcRenderer.invoke('bitchord-metadata:enrich', req),
   },
   logs: {
     open: () => ipcRenderer.invoke('bitchord-logs:open'),
     clear: () => ipcRenderer.invoke('bitchord-logs:clear'),
     info: () => ipcRenderer.invoke('bitchord-logs:info'),
+    write: (level: 'INFO' | 'WARN' | 'ERROR', scope: string, message: string) =>
+      ipcRenderer.invoke('bitchord-logs:write', level, scope, message),
+  },
+  playlists: {
+    list: () => ipcRenderer.invoke('bitchord-playlists:list'),
+    get: (id: string) => ipcRenderer.invoke('bitchord-playlists:get', id),
+    create: (title: string, trackIds?: string[], description?: string) =>
+      ipcRenderer.invoke('bitchord-playlists:create', title, trackIds, description),
+    addTracks: (playlistId: string, trackIds: string[]) =>
+      ipcRenderer.invoke('bitchord-playlists:add-tracks', playlistId, trackIds),
+    removeTrack: (playlistId: string, trackId: string) =>
+      ipcRenderer.invoke('bitchord-playlists:remove-track', playlistId, trackId),
+    delete: (playlistId: string) => ipcRenderer.invoke('bitchord-playlists:delete', playlistId),
   },
   updates: {
     snapshot: () => ipcRenderer.invoke('bitchord-update:snapshot'),
