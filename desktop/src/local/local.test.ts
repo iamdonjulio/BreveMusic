@@ -41,7 +41,7 @@ function makeWavFile(sampleRate = 48000, channels = 2, bitDepth = 24, durationSe
 
 afterEach(() => {
   while (tempDirs.length) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
 
@@ -79,7 +79,7 @@ describe('Local Folders source & HTTP Range protocol', () => {
     expect(saved[0]).toMatchObject({
       source: 'local',
       format: 'WAV',
-      artist: 'Vidyasagar',
+      artist: 'Unknown Artist',
       album: 'Devadoothan',
       year: 2000,
     });

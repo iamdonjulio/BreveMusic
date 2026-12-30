@@ -4,6 +4,9 @@ import type {
   DownloadListItem,
   DownloadRecord,
   EditableTrackTags,
+  EnrichTagsRequest,
+  EnrichTagsResult,
+  SaveTrackTagsResult,
   ScanProgress,
   ScanResult,
   SourceAlbum,
@@ -321,7 +324,14 @@ interface DesktopApi {
   /** Lossless embedded tag reader/writer (desktop/src/metadata/writer.ts). */
   metadata?: {
     read(trackId: string): Promise<DetailedTrackTags | null>;
-    save(trackId: string, edits: EditableTrackTags): Promise<{ track: SourceTrack; tags: DetailedTrackTags }>;
+    save(trackId: string, edits: EditableTrackTags): Promise<SaveTrackTagsResult>;
+    enrich?(req: EnrichTagsRequest): Promise<EnrichTagsResult>;
+  };
+  /** Rotating diagnostic log (desktop/src/logging/logger.ts). */
+  logs?: {
+    open(): Promise<boolean>;
+    clear(): Promise<boolean>;
+    info(): Promise<{ path: string; lastError: string | null } | null>;
   };
   /** Local folder library source (desktop/src/local/). */
   local?: {

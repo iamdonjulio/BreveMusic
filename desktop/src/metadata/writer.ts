@@ -6,10 +6,12 @@ import {
   isRcloneSourceId,
   type DetailedTrackTags,
   type EditableTrackTags,
+  type SaveTrackTagsResult,
   type SourceTrack,
 } from '@bitchord/shared/sources';
 import { ByteVector, File, Picture, PictureType, type IPicture } from 'node-taglib-sharp';
 import type { LibraryDatabase } from '../library/db';
+import { logError, logInfo, logWarn } from '../logging/logger';
 import { detectDefaultRclonePath, getRcloneSource, resolveEffectiveRcloneConfig } from '../rclone/config';
 
 const SUPPORTED_TAG_WRITE_EXTS = new Set(['.flac', '.mp3', '.m4a', '.mp4', '.ogg', '.opus', '.wav', '.aif', '.aiff']);
@@ -183,11 +185,11 @@ export async function readTrackDetailedTags(db: LibraryDatabase, trackId: string
     trackNumber: track.trackNumber,
     discNumber: track.discNumber,
     year: track.year,
-    genre: null,
-    label: null,
-    copyright: null,
-    isrc: null,
-    lyrics: null,
+    genre: track.genre ?? null,
+    label: track.label ?? null,
+    copyright: track.copyright ?? null,
+    isrc: track.isrc ?? null,
+    lyrics: track.lyrics ?? null,
     artworkDataUrl: null,
   };
 }
@@ -197,62 +199,91 @@ export async function saveTrackTags(
   trackId: string,
   edits: EditableTrackTags,
   options: TagEditorOptions = {},
-): Promise<{ track: SourceTrack; tags: DetailedTrackTags }> {
+): Promise<SaveTrackTagsResult> {
   const track = db.getTrackById(trackId);
   if (!track) {
     throw new Error(`Track ${trackId} not found`);
   }
 
   const spawnFn = options.spawnFn ?? spawn;
-  let updatedTags: DetailedTrackTags;
+  let updatedTags: DetailedTrackTags = {
+    title: edits.title?.trim() ?? track.title,
+    artist: edits.artist?.trim() ?? track.artist,
+    album: edits.album?.trim() ?? track.album,
+    albumArtist: edits.albumArtist?.trim() ?? track.albumArtist,
+    trackNumber: edits.trackNumber !== undefined ? edits.trackNumber : track.trackNumber,
+    discNumber: edits.discNumber !== undefined ? edits.discNumber : track.discNumber,
+    year: edits.year !== undefined ? edits.year : track.year,
+    genre: edits.genre !== undefined ? edits.genre : (track.genre ?? null),
+    label: edits.label !== undefined ? edits.label : (track.label ?? null),
+    copyright: edits.copyright !== undefined ? edits.copyright : (track.copyright ?? null),
+    isrc: edits.isrc !== undefined ? edits.isrc : (track.isrc ?? null),
+    lyrics: edits.lyrics !== undefined ? edits.lyrics : (track.lyrics ?? null),
+    artworkDataUrl: edits.clearArtwork ? null : (edits.artworkDataUrl ?? null),
+  };
+
   let nextSize = track.size ?? null;
   let nextModifiedAt = Date.now();
   let nextArtworkPath = track.artworkPath;
+  let nextCustomCoverPath = track.customCoverPath ?? null;
 
   if (edits.clearArtwork) {
     nextArtworkPath = null;
+    nextCustomCoverPath = null;
   } else if (edits.artworkDataUrl) {
     const parsed = parseDataUrl(edits.artworkDataUrl);
     if (parsed) {
-      nextArtworkPath = db.saveArtwork(parsed.bytes, parsed.mime);
+      const saved = db.saveArtwork(parsed.bytes, parsed.mime);
+      nextArtworkPath = saved;
+      nextCustomCoverPath = saved;
     }
   }
 
-  if (track.source === 'local') {
-    await writeTagsToFile(track.sourcePath, edits);
-    const info = await stat(track.sourcePath).catch(() => null);
-    nextSize = info?.size ?? nextSize;
-    nextModifiedAt = info ? Math.round(info.mtimeMs) : nextModifiedAt;
-    updatedTags = await readDetailedTagsFromFile(track.sourcePath);
-  } else if (isRcloneSourceId(track.source)) {
-    const srcConfig = getRcloneSource(db, track.source);
-    if (!srcConfig) throw new Error(`rclone source ${track.source} not found`);
-    const effective = resolveEffectiveRcloneConfig(db, srcConfig);
-    const binary =
-      effective.rclonePath || detectDefaultRclonePath() || (process.platform === 'win32' ? 'rclone.exe' : 'rclone');
-    const remoteFile = `${effective.remote.replace(/\/+$/, '')}/${track.sourcePath.replace(/^\/+/, '')}`;
-    const ext = extname(track.sourcePath) || '.flac';
-    const workDir = await mkdtemp(join(tmpdir(), 'breve-tags-'));
-    const tempFile = join(workDir, `track${ext}`);
+  let storage: SaveTrackTagsResult['storage'] = 'file-and-library';
+  let warning: string | null = null;
 
-    try {
-      await runRcloneCopyto(binary, effective.configPath, remoteFile, tempFile, spawnFn);
-      await writeTagsToFile(tempFile, edits);
-      const info = await stat(tempFile).catch(() => null);
+  try {
+    if (track.source === 'local') {
+      await writeTagsToFile(track.sourcePath, edits);
+      const info = await stat(track.sourcePath).catch(() => null);
       nextSize = info?.size ?? nextSize;
-      updatedTags = await readDetailedTagsFromFile(tempFile);
-      await runRcloneCopyto(binary, effective.configPath, tempFile, remoteFile, spawnFn);
-    } finally {
-      await rm(workDir, { recursive: true, force: true }).catch(() => {});
-    }
+      nextModifiedAt = info ? Math.round(info.mtimeMs) : nextModifiedAt;
+      updatedTags = await readDetailedTagsFromFile(track.sourcePath);
+    } else if (isRcloneSourceId(track.source)) {
+      const srcConfig = getRcloneSource(db, track.source);
+      if (!srcConfig) throw new Error(`rclone source ${track.source} not found`);
+      const effective = resolveEffectiveRcloneConfig(db, srcConfig);
+      const binary =
+        effective.rclonePath || detectDefaultRclonePath() || (process.platform === 'win32' ? 'rclone.exe' : 'rclone');
+      const remoteFile = `${effective.remote.replace(/\/+$/, '')}/${track.sourcePath.replace(/^\/+/, '')}`;
+      const ext = extname(track.sourcePath) || '.flac';
+      const workDir = await mkdtemp(join(tmpdir(), 'breve-tags-'));
+      const tempFile = join(workDir, `track${ext}`);
 
-    // Keep any completed local download copy in sync as well.
-    const localCopy = db.getCompletedDownloadPath(trackId);
-    if (localCopy) {
-      await writeTagsToFile(localCopy, edits).catch(() => {});
+      try {
+        await runRcloneCopyto(binary, effective.configPath, remoteFile, tempFile, spawnFn);
+        await writeTagsToFile(tempFile, edits);
+        const info = await stat(tempFile).catch(() => null);
+        nextSize = info?.size ?? nextSize;
+        updatedTags = await readDetailedTagsFromFile(tempFile);
+        await runRcloneCopyto(binary, effective.configPath, tempFile, remoteFile, spawnFn);
+      } finally {
+        await rm(workDir, { recursive: true, force: true }).catch(() => {});
+      }
+
+      const localCopy = db.getCompletedDownloadPath(trackId);
+      if (localCopy) {
+        await writeTagsToFile(localCopy, edits).catch(() => {});
+      }
+    } else {
+      throw new Error(`File tag writing not supported for source ${track.source}`);
     }
-  } else {
-    throw new Error(`Tag editing is not supported for source ${track.source}`);
+    logInfo('TagWriter', `Saved embedded tags to file and library for ${track.sourcePath}`);
+  } catch (err) {
+    storage = 'library-only';
+    warning = err instanceof Error ? err.message : String(err);
+    logWarn('TagWriter', `File tag write failed for ${track.sourcePath}, saved to library-only: ${warning}`);
+    logError('TagWriter', `File tag write failed for ${track.sourcePath}: ${warning}`);
   }
 
   const updatedTrack: SourceTrack = {
@@ -264,11 +295,18 @@ export async function saveTrackTags(
     trackNumber: updatedTags.trackNumber ?? track.trackNumber,
     discNumber: updatedTags.discNumber ?? track.discNumber,
     year: updatedTags.year ?? track.year,
+    genre: updatedTags.genre ?? track.genre ?? null,
+    label: updatedTags.label ?? track.label ?? null,
+    copyright: updatedTags.copyright ?? track.copyright ?? null,
+    isrc: updatedTags.isrc ?? track.isrc ?? null,
+    lyrics: updatedTags.lyrics ?? track.lyrics ?? null,
     artworkPath: nextArtworkPath,
+    customCoverPath: nextCustomCoverPath,
+    metadataLocked: true,
     size: nextSize,
     modifiedAt: nextModifiedAt,
   };
 
   db.upsertTracks([updatedTrack]);
-  return { track: updatedTrack, tags: updatedTags };
+  return { track: updatedTrack, tags: updatedTags, storage, warning };
 }

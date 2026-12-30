@@ -5,6 +5,7 @@ import { extname } from 'node:path';
 import type { IAudioMetadata } from 'music-metadata';
 import type { ScanProgress, SourceId, SourceScanResult, SourceTrack } from '@bitchord/shared/sources';
 import type { LibraryDatabase } from '../library/db';
+import { logInfo, logWarn } from '../logging/logger';
 import {
   fallbackMetadataFromPath,
   formatNameForExt,
@@ -314,7 +315,9 @@ export async function parseAudioTrackWithRange(
   try {
     meta = await parseBuffer(chunk.bytes, { mimeType, size: effectiveTotalSize }, { duration: true, skipCovers: false });
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
     console.warn(`BitChord rclone indexer: parseBuffer failed for ${file.relativePath}`, err);
+    logWarn('rclone-indexer', `parseBuffer failed for ${file.relativePath}: ${msg}`);
     meta = null;
   }
 
@@ -378,9 +381,11 @@ export async function parseAudioTrackWithRange(
   const albumArtist = common?.albumArtist?.trim() || common?.albumArtists?.[0]?.trim() || artist;
   const taggedAlbum = common?.album?.trim();
   if (!taggedAlbum && meta) {
-    console.info(
-      `BitChord rclone indexer: empty album tag for ${file.relativePath}, falling back to "${fallback.album}"`,
-    );
+    const msg = `empty album tag for ${file.relativePath} (${resolvedFormat}), falling back to "${fallback.album}"`;
+    console.info(`BitChord rclone indexer: ${msg}`);
+    logInfo('rclone-indexer', msg);
+  } else if (!meta) {
+    logWarn('rclone-indexer', `no parsed metadata for ${file.relativePath} (${resolvedFormat}), using fallback`);
   }
 
   return {

@@ -14,6 +14,8 @@ import { CloudDownloadManager } from '../downloads/manager';
 import { addLocalFolder, loadLocalConfig, removeLocalFolder, saveLocalConfig } from '../local/config';
 import { LOCAL_SRC_SCHEME, localStreamUrl } from '../local/indexer';
 import { handleLocalSourceRequest } from '../local/protocol';
+import { clearDiagnosticLog, getLastDiagnosticError, getLogFilePath, initDiagnosticLog, openDiagnosticLog } from '../logging/logger';
+import { enrichTrackMetadata } from '../metadata/enrich';
 import { readTrackDetailedTags, saveTrackTags } from '../metadata/writer';
 import {
   createRcloneSource,
@@ -103,6 +105,7 @@ function buildRcloneEntry(db: LibraryDatabase, registry: SourceRegistry, src: Rc
 }
 
 export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage: FromPage): void {
+  initDiagnosticLog();
   const db = getLibraryDb();
   const registry = getSourceRegistry();
   const rclonePool = registry.rclonePool;
@@ -463,5 +466,33 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
       throw new Error('Invalid tag save request');
     }
     return saveTrackTags(db, trackId, edits as Record<string, unknown>);
+  });
+
+  ipcMain.handle('bitchord-metadata:enrich', (event, req: unknown) => {
+    if (!fromPage(event) || !req || typeof req !== 'object') {
+      throw new Error('Invalid enrich request');
+    }
+    const r = req as { title?: string; artist?: string | null; album?: string | null; needArtwork?: boolean; needLyrics?: boolean };
+    return enrichTrackMetadata({
+      title: String(r.title ?? ''),
+      artist: r.artist ?? null,
+      album: r.album ?? null,
+      needArtwork: r.needArtwork,
+      needLyrics: r.needLyrics,
+    });
+  });
+
+  // ---- Diagnostic Logs IPC -----------------------------------------------------
+
+  ipcMain.handle('bitchord-logs:open', (event) => {
+    return fromPage(event) ? openDiagnosticLog() : false;
+  });
+
+  ipcMain.handle('bitchord-logs:clear', (event) => {
+    return fromPage(event) ? clearDiagnosticLog() : false;
+  });
+
+  ipcMain.handle('bitchord-logs:info', (event) => {
+    return fromPage(event) ? { path: getLogFilePath(), lastError: getLastDiagnosticError() } : null;
   });
 }

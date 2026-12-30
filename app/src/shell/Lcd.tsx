@@ -6,6 +6,7 @@ import { ExplicitBadge } from '@/components/music/ExplicitBadge';
 import { VideoSurface } from '@/components/music/VideoSurface';
 import { albumHref, artistHref } from '@/components/music/links';
 import { PrefetchLink } from '@/components/PrefetchLink';
+import { ScrollingText } from '@/components/ScrollingText';
 import { artistCredits, creditSegments } from '@/lib/artistCredits';
 import { sizedArtwork } from '@/lib/artwork';
 import type { Track } from '@/data/music/types';
@@ -159,17 +160,21 @@ function LcdPlaying({ nowPlaying }: { nowPlaying: NonNullable<ReturnType<typeof 
         </span>
       </button>
       {/* Over the seek line, the names soften into the background so the times can sit over them. */}
-      <div className="flex min-w-0 flex-col transition-[filter,opacity] group-has-[[data-scrubber]:hover]/lcd:opacity-30 group-has-[[data-scrubber]:hover]/lcd:blur-[3px] group-has-[[data-dragging]]/lcd:opacity-30 group-has-[[data-dragging]]/lcd:blur-[3px]">
+      <div className="flex min-w-0 flex-col overflow-hidden transition-[filter,opacity] group-has-[[data-scrubber]:hover]/lcd:opacity-30 group-has-[[data-scrubber]:hover]/lcd:blur-[3px] group-has-[[data-dragging]]/lcd:opacity-30 group-has-[[data-dragging]]/lcd:blur-[3px]">
         {title ? (
           // The song's name opens its album; an explicit song carries the E and quality symbol or "Mixing" after it.
-          <div className="flex min-w-0 items-center">
-            <PageLink
-              className={`${titleClass} ${pageLink}`}
-              href={albumHref(album?.id ?? null)}
-              resolve={() => albumPageFor(videoId, album, [title, artist].filter(Boolean).join(' '))}
-            >
-              {title}
-            </PageLink>
+          <div className="flex min-w-0 items-center overflow-hidden">
+            <div className="min-w-0 flex-1 overflow-hidden">
+              <ScrollingText text={title}>
+                <PageLink
+                  className={`${titleClass} ${pageLink}`}
+                  href={albumHref(album?.id ?? null)}
+                  resolve={() => albumPageFor(videoId, album, [title, artist].filter(Boolean).join(' '))}
+                >
+                  {title}
+                </PageLink>
+              </ScrollingText>
+            </div>
             {track?.explicit && <ExplicitBadge size={11} />}
             <span className="relative ms-1.5 hidden shrink-0 items-center has-[button,[data-visible]]:inline-flex">
               <span
@@ -195,9 +200,11 @@ function LcdPlaying({ nowPlaying }: { nowPlaying: NonNullable<ReturnType<typeof 
           </span>
         )}
         {status === 'error' ? (
-          <span className="truncate type-callout-medium text-key">{error}</span>
+          <ScrollingText className="type-callout-medium text-key" text={error ?? undefined}>
+            {error}
+          </ScrollingText>
         ) : (
-          <span className="truncate type-callout-medium text-secondary">
+          <ScrollingText className="type-callout-medium text-secondary" text={artist || undefined}>
             {artist ? (
               <Credits videoId={videoId} line={artist} artists={track?.artists ?? []} />
             ) : status === 'loading' ? (
@@ -205,7 +212,7 @@ function LcdPlaying({ nowPlaying }: { nowPlaying: NonNullable<ReturnType<typeof 
             ) : (
               ''
             )}
-          </span>
+          </ScrollingText>
         )}
       </div>
       <Progress scrubber={scrubber} />

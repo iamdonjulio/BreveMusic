@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { DownloadIcon, DownloadedIcon, DownloadProgressRing } from '@/components/icons/MenuIcons';
 import { PauseIcon, PlayIcon } from '@/components/icons/Transport';
+import { ScrollingText } from '@/components/ScrollingText';
 import type { ArtistRef, Track } from '@/data/music/types';
 import { desktop } from '@/desktop';
 import {
@@ -213,36 +214,30 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
           </button>
         </div>
         <div
-          className={`flex min-w-0 flex-col ${dimmed} group-data-[unavailable=matching]/row:animate-matching motion-reduce:group-data-[unavailable=matching]/row:animate-none`}
+          className={`flex min-w-0 flex-1 flex-col overflow-hidden ${dimmed} group-data-[unavailable=matching]/row:animate-matching motion-reduce:group-data-[unavailable=matching]/row:animate-none`}
         >
-          <div className="flex min-w-0 items-center">
-            <span className="min-w-0 max-w-full truncate type-body text-primary" title={track.title}>
+          <div className="flex min-w-0 items-center overflow-hidden">
+            <ScrollingText className="type-body text-primary" text={track.title}>
               {track.title}
-            </span>
+            </ScrollingText>
             {track.explicit && <ExplicitBadge />}
           </div>
           {variant === 'album' && track.artists.length > 0 && (
-            <div
-              className="min-w-0 max-w-full truncate type-callout"
-              title={track.artists.map((a) => a.name).join(', ')}
-            >
+            <ScrollingText className="type-callout" text={track.artists.map((a) => a.name).join(', ')}>
               <Artists artists={track.artists} />
-            </div>
+            </ScrollingText>
           )}
         </div>
       </div>
       {variant === 'playlist' && (
         <>
           <div className={`${secondary} ${dimmed}`}>
-            <span
-              className="min-w-0 max-w-full truncate type-body"
-              title={track.artists.map((a) => a.name).join(', ')}
-            >
+            <ScrollingText className="type-body" text={track.artists.map((a) => a.name).join(', ')}>
               <Artists artists={track.artists} />
-            </span>
+            </ScrollingText>
           </div>
           <div className={`${tertiary} ${dimmed}`}>
-            <span className="min-w-0 max-w-full truncate type-body" title={track.album?.name}>
+            <ScrollingText className="type-body" text={track.album?.name}>
               {track.album &&
                 (albumHref(track.album.id) ? (
                   <PrefetchLink to={albumHref(track.album.id)!} className={link}>
@@ -251,7 +246,7 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
                 ) : (
                   track.album.name
                 ))}
-            </span>
+            </ScrollingText>
           </div>
         </>
       )}

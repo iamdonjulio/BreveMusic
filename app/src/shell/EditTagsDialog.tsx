@@ -60,12 +60,40 @@ function parseIntOrNull(val: string): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-async function fetchEnrichment(form: FormState, track: Track): Promise<Partial<FormState>> {
-  const patch: Partial<FormState> = {};
-  const artist = form.artist.trim() || track.artists[0]?.name || '';
+async function fetchEnrichment(form: FormState, track: Track): Promise<{
+  patch: Partial<FormState>;
+  statusMessage: string;
+  matched: boolean;
+}> {
   const title = form.title.trim() || track.title;
+  const artist = form.artist.trim() || track.artists[0]?.name || '';
   const album = form.album.trim() || track.album?.name || '';
 
+  if (desktop?.metadata?.enrich) {
+    const res = await desktop.metadata.enrich({
+      title,
+      artist,
+      album,
+      needArtwork: !form.artworkDataUrl,
+      needLyrics: !form.lyrics.trim(),
+    });
+    const patch: Partial<FormState> = {};
+    const isMissing = (val: string) =>
+      !val.trim() || /^(unknown artist|unknown album|unknown|acds?|various artists)$/i.test(val.trim());
+
+    if (isMissing(form.artist) && res.fields.artist) patch.artist = res.fields.artist;
+    if (isMissing(form.albumArtist) && res.fields.artist) patch.albumArtist = res.fields.artist;
+    if (isMissing(form.album) && res.fields.album) patch.album = res.fields.album;
+    if (!form.year.trim() && res.fields.year) patch.year = res.fields.year;
+    if (!form.label.trim() && res.fields.label) patch.label = res.fields.label;
+    if (!form.artworkDataUrl && res.fields.artworkDataUrl) patch.artworkDataUrl = res.fields.artworkDataUrl;
+    if (!form.lyrics.trim() && res.fields.lyrics) patch.lyrics = res.fields.lyrics;
+
+    return { patch, statusMessage: res.statusMessage, matched: res.matched };
+  }
+
+  // Browser/test fallback
+  const patch: Partial<FormState> = {};
   const mb = await fetchSongInfo(track.videoId, {
     ...track,
     title,
@@ -79,55 +107,14 @@ async function fetchEnrichment(form: FormState, track: Track): Promise<Partial<F
     if (!form.year.trim() && mb.releaseYear) patch.year = mb.releaseYear;
   }
 
-  // Try MusicBrainz release cover art if artwork is missing
-  if (!form.artworkDataUrl && artist && album) {
-    try {
-      const q = encodeURIComponent(`release:"${album}" AND artist:"${artist}"`);
-      const res = await fetch(`https://musicbrainz.org/ws/2/release/?query=${q}&fmt=json&limit=1`, {
-        headers: { 'User-Agent': 'BreveMusic/1.0 (https://github.com/iamdonjulio/BreveMusic)' },
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { releases?: Array<{ id?: string; 'label-info'?: Array<{ label?: { name?: string } }> }> };
-        const rel = data.releases?.[0];
-        if (!form.label.trim() && rel?.['label-info']?.[0]?.label?.name) {
-          patch.label = rel['label-info'][0].label.name;
-        }
-        if (rel?.id) {
-          const artRes = await fetch(`https://coverartarchive.org/release/${rel.id}/front-500`);
-          if (artRes.ok) {
-            const blob = await artRes.blob();
-            const dataUrl = await new Promise<string | null>((resolve) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-              reader.onerror = () => resolve(null);
-              reader.readAsDataURL(blob);
-            });
-            if (dataUrl) patch.artworkDataUrl = dataUrl;
-          }
-        }
-      }
-    } catch {
-      // Optional enrichment.
-    }
-  }
-
-  // Try LRCLIB synced lyrics if lyrics field is empty
-  if (!form.lyrics.trim() && artist && title) {
-    try {
-      const params = new URLSearchParams({ artist_name: artist, track_name: title });
-      if (album) params.set('album_name', album);
-      const res = await fetch(`https://lrclib.net/api/get?${params.toString()}`);
-      if (res.ok) {
-        const data = (await res.json()) as { syncedLyrics?: string | null; plainLyrics?: string | null };
-        const lrc = data.syncedLyrics?.trim() || data.plainLyrics?.trim();
-        if (lrc) patch.lyrics = lrc;
-      }
-    } catch {
-      // Optional enrichment.
-    }
-  }
-
-  return patch;
+  const matched = Object.keys(patch).length > 0;
+  return {
+    patch,
+    matched,
+    statusMessage: matched
+      ? `Matched: ${[patch.artist || artist, patch.album || album].filter(Boolean).join(' — ')} (via MusicBrainz)`
+      : `No matches found for "${title}"`,
+  };
 }
 
 const inputCls =
@@ -141,6 +128,8 @@ function EditTagsCard({ track }: { track: Track }) {
   const [enriching, setEnriching] = useState(false);
   const [artworkChanged, setArtworkChanged] = useState(false);
   const [artworkCleared, setArtworkCleared] = useState(false);
+  const [statusLine, setStatusLine] = useState<string | null>(null);
+  const [errorLine, setErrorLine] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -178,12 +167,13 @@ function EditTagsCard({ track }: { track: Track }) {
 
   const onEnrich = async () => {
     setEnriching(true);
+    setErrorLine(null);
+    setStatusLine('Searching MusicBrainz, Cover Art Archive & LRCLIB…');
     try {
-      const patch = await fetchEnrichment(form, track);
+      const { patch, statusMessage } = await fetchEnrichment(form, track);
+      setStatusLine(statusMessage);
       const keys = Object.keys(patch);
-      if (keys.length === 0) {
-        toast('No additional missing tags found');
-      } else {
+      if (keys.length > 0) {
         setForm((prev) => ({ ...prev, ...patch }));
         if (patch.artworkDataUrl) {
           setArtworkChanged(true);
@@ -191,6 +181,10 @@ function EditTagsCard({ track }: { track: Track }) {
         }
         toast(`Filled ${keys.length} missing field${keys.length === 1 ? '' : 's'} for review`);
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorLine(msg);
+      setStatusLine(null);
     } finally {
       setEnriching(false);
     }
@@ -202,6 +196,7 @@ function EditTagsCard({ track }: { track: Track }) {
       return;
     }
     setSaving(true);
+    setErrorLine(null);
     try {
       const edits: EditableTrackTags = {
         title: form.title,
@@ -222,12 +217,18 @@ function EditTagsCard({ track }: { track: Track }) {
         edits.artworkDataUrl = form.artworkDataUrl;
       }
 
-      await desktop.metadata.save(track.videoId, edits);
+      const result = await desktop.metadata.save(track.videoId, edits);
       await queryClient.invalidateQueries({ queryKey: ['music'] });
-      toast('Embedded tags saved');
+      if (result.storage === 'file-and-library') {
+        toast('Saved to file and library');
+      } else {
+        toast('Saved to Breve library (file tags unchanged)');
+      }
       close();
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed to save tags');
+      const msg = err instanceof Error ? err.message : 'Failed to save tags';
+      setErrorLine(msg);
+      toast(msg);
     } finally {
       setSaving(false);
     }
@@ -263,6 +264,16 @@ function EditTagsCard({ track }: { track: Track }) {
           <div className="flex items-center gap-2 text-[12px] text-white/60">
             <Loader2 size={13} className="animate-spin" />
             Reading embedded tags…
+          </div>
+        )}
+        {statusLine && (
+          <div className="rounded-[10px] border border-white/12 bg-white/[0.06] px-3 py-1.5 text-[12px] text-white/85">
+            {statusLine}
+          </div>
+        )}
+        {errorLine && (
+          <div className="rounded-[10px] border border-red-400/30 bg-red-500/15 px-3 py-1.5 text-[12px] text-red-200">
+            {errorLine}
           </div>
         )}
 

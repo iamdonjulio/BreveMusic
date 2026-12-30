@@ -114,6 +114,25 @@ export default function SettingsPage() {
           <p className="py-10 text-center type-body text-secondary">No settings match “{query.trim()}”</p>
         )}
 
+        {!q && desktop?.logs && (
+          <div className="mt-4 flex items-center justify-center gap-3">
+            <button
+              type="button"
+              className="rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-1.5 type-caption-1 font-medium text-primary hover:bg-white/12"
+              onClick={() => void desktop?.logs?.open()}
+            >
+              Open Log
+            </button>
+            <button
+              type="button"
+              className="rounded-full border border-white/12 bg-white/[0.04] px-3.5 py-1.5 type-caption-1 font-medium text-secondary hover:bg-white/10 hover:text-primary"
+              onClick={() => void desktop?.logs?.clear()}
+            >
+              Clear Log
+            </button>
+          </div>
+        )}
+
         {!q && (
           <footer className="mt-6 mb-2 text-center type-caption-1 leading-[18px] text-secondary">
             <p className="flex flex-wrap items-center justify-center gap-x-2">

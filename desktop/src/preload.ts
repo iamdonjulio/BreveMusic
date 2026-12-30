@@ -204,6 +204,12 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
   metadata: {
     read: (trackId: string) => ipcRenderer.invoke('bitchord-metadata:read', trackId),
     save: (trackId: string, edits: unknown) => ipcRenderer.invoke('bitchord-metadata:save', trackId, edits),
+    enrich: (req: unknown) => ipcRenderer.invoke('bitchord-metadata:enrich', req),
+  },
+  logs: {
+    open: () => ipcRenderer.invoke('bitchord-logs:open'),
+    clear: () => ipcRenderer.invoke('bitchord-logs:clear'),
+    info: () => ipcRenderer.invoke('bitchord-logs:info'),
   },
   updates: {
     snapshot: () => ipcRenderer.invoke('bitchord-update:snapshot'),

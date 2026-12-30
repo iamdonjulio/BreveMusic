@@ -78,14 +78,13 @@ export function fallbackMetadataFromPath(relativePath: string, folderHint?: stri
   }
 
   let album = folderHint?.trim() || 'Unknown Album';
-  let artist = 'Unknown Artist';
+  const artist = 'Unknown Artist';
   let year: number | null = null;
 
-  if (segments.length >= 2) {
-    artist = segments[segments.length - 2]!.trim() || artist;
+  // Use only the immediate parent folder name as fallback album when tags are missing;
+  // never treat generic container folders (e.g. "ACDs") as the artist.
+  if (segments.length >= 1) {
     album = segments[segments.length - 1]!.trim() || album;
-  } else if (segments.length === 1) {
-    album = segments[0]!.trim() || album;
   }
 
   const yearMatch = /\((\d{4})\)\s*$/.exec(album);

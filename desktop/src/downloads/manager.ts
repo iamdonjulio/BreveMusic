@@ -10,6 +10,7 @@ import {
   type SourceTrack,
 } from '@bitchord/shared/sources';
 import type { LibraryDatabase } from '../library/db';
+import { logError } from '../logging/logger';
 import { getRcloneSource, resolveEffectiveRcloneConfig } from '../rclone/config';
 import { detectDefaultRclonePath } from '../rclone/config';
 
@@ -259,6 +260,7 @@ export class CloudDownloadManager {
       await unlink(partPath).catch(() => {});
       if (!ctrl.signal.aborted) {
         const msg = err instanceof Error ? err.message : String(err);
+        logError('downloads', `Failed downloading ${track.sourcePath}: ${msg}`);
         this.db.upsertDownload({
           ...existing,
           status: 'failed',

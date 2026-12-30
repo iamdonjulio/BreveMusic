@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { SourceTrack } from '@bitchord/shared/sources';
 import { LibraryDatabase } from '../library/db';
 import { createRcloneSource } from '../rclone/config';
+import { isGenericArtistPlaceholder, sanitizeEnrichQueryTerm } from './enrich';
 import { readDetailedTagsFromFile, saveTrackTags, writeTagsToFile } from './writer';
 
 let workDir: string;
@@ -140,5 +141,27 @@ describe('Lossless metadata tag writer', () => {
     expect(remoteTagsAfter.title).toBe('New Cloud Title');
     expect(remoteTagsAfter.artist).toBe('Vidyasagar');
     expect(remoteTagsAfter.album).toBe('Devadoothan');
+
+    // Verify metadataLocked=1 prevents subsequent scanner upserts from overwriting user edits
+    db.upsertTracks([
+      {
+        ...track,
+        title: 'Scanner Overwrite Attempt',
+        artist: 'Scanner Artist',
+        album: 'Scanner Album',
+        metadataLocked: false,
+      },
+    ]);
+    const lockedRow = db.getTrackById('rcl_cloud_1');
+    expect(lockedRow?.title).toBe('New Cloud Title');
+    expect(lockedRow?.album).toBe('Devadoothan');
+    expect(lockedRow?.metadataLocked).toBe(true);
+  });
+
+  it('sanitizes rip tags and generic artist placeholders for enrichment queries', () => {
+    expect(sanitizeEnrichQueryTerm('01 - Kaalam [2016-ACDRip-WAV] (Think Music)')).toBe('Kaalam');
+    expect(isGenericArtistPlaceholder('Unknown Artist')).toBe(true);
+    expect(isGenericArtistPlaceholder('ACDs')).toBe(true);
+    expect(isGenericArtistPlaceholder('A. R. Rahman')).toBe(false);
   });
 });

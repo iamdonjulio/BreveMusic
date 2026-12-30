@@ -1,4 +1,5 @@
 import { PrefetchLink } from '@/components/PrefetchLink';
+import { ScrollingText } from '@/components/ScrollingText';
 import { PauseIcon, PlayIcon } from '@/components/icons/Transport';
 import type { MusicItem } from '@/data/music/types';
 import { usePlayer } from '@/state/player';
@@ -13,10 +14,10 @@ import { TrackMenu } from './TrackMenu';
 const isPlayable = (item: MusicItem) => item.kind === 'song' || item.kind === 'video';
 
 /* Lockups (report §2). */
-const lockup = 'flex min-w-0 flex-col [contain:layout_style]';
-const caption = 'mt-2 flex min-w-0 flex-col gap-px';
-const title = 'flex min-w-0 items-center type-callout [&>:first-child]:truncate';
-const subtitle = 'truncate type-callout text-secondary';
+const lockup = 'flex min-w-0 flex-col overflow-hidden [contain:layout_style]';
+const caption = 'mt-2 flex min-w-0 flex-col gap-px overflow-hidden';
+const title = 'flex min-w-0 items-center overflow-hidden type-callout';
+const subtitle = 'min-w-0 overflow-hidden type-callout text-secondary';
 const overlayLink = 'absolute inset-0 z-1 rounded-[inherit]';
 
 /** Artist names as links where YouTube links them, else the given subtitle. */
@@ -109,17 +110,21 @@ export function SquareLockup({ item, width = 220 }: { item: MusicItem; width?: n
       <LockupArtwork item={item} width={Math.max(width, 280)} aspect={1} />
       <div className={caption}>
         <div className={title}>
-          {href ? (
-            <PrefetchLink to={href} className="hover:underline">
-              {item.title}
-            </PrefetchLink>
-          ) : (
-            <span>{item.title}</span>
-          )}
+          <ScrollingText text={item.title}>
+            {href ? (
+              <PrefetchLink to={href} className="hover:underline">
+                {item.title}
+              </PrefetchLink>
+            ) : (
+              item.title
+            )}
+          </ScrollingText>
           {item.explicit && <ExplicitBadge />}
         </div>
         <div className={subtitle}>
-          <Byline item={item} />
+          <ScrollingText text={item.subtitle}>
+            <Byline item={item} />
+          </ScrollingText>
         </div>
       </div>
     </div>
@@ -196,15 +201,19 @@ export function TrackLockup({ item, onPlay }: { item: MusicItem; onPlay?: () => 
           {playing ? <PauseIcon size={16} /> : <PlayIcon size={16} />}
         </span>
       </button>
-      <div className="flex min-w-0 flex-col gap-px px-1">
-        <div className="flex min-w-0 items-center type-body">
-          <button className="min-w-0 truncate text-left" onClick={play}>
-            {item.title}
-          </button>
+      <div className="flex min-w-0 flex-col gap-px overflow-hidden px-1">
+        <div className="flex min-w-0 items-center overflow-hidden type-body">
+          <ScrollingText text={item.title}>
+            <button className="min-w-0 text-left" onClick={play}>
+              {item.title}
+            </button>
+          </ScrollingText>
           {item.explicit && <ExplicitBadge />}
         </div>
-        <div className="truncate type-callout text-secondary">
-          <Byline item={item} />
+        <div className="min-w-0 overflow-hidden type-callout text-secondary">
+          <ScrollingText text={item.subtitle}>
+            <Byline item={item} />
+          </ScrollingText>
         </div>
       </div>
       {/* The track row's ⋯ (report §14), at the card's end: revealed on hover

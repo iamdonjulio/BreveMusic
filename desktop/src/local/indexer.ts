@@ -4,6 +4,7 @@ import { extname, join, normalize, relative } from 'node:path';
 import type { IAudioMetadata } from 'music-metadata';
 import type { ScanProgress, SourceScanResult, SourceTrack } from '@bitchord/shared/sources';
 import type { LibraryDatabase } from '../library/db';
+import { logInfo, logWarn } from '../logging/logger';
 import {
   fallbackMetadataFromPath,
   formatNameForExt,
@@ -119,7 +120,9 @@ export async function parseLocalAudioFile(
   try {
     meta = await parseFile(file.fullPath, { duration: true, skipCovers: false });
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
     console.warn(`Breve local indexer: parseFile failed for ${file.fullPath}`, err);
+    logWarn('local-indexer', `parseFile failed for ${file.relativePath}: ${msg}`);
     meta = null;
   }
 
@@ -159,7 +162,11 @@ export async function parseLocalAudioFile(
   const albumArtist = common?.albumArtist?.trim() || common?.albumArtists?.[0]?.trim() || artist;
   const taggedAlbum = common?.album?.trim();
   if (!taggedAlbum && meta) {
-    console.info(`Breve local indexer: empty album tag for ${file.relativePath}, falling back to "${fallback.album}"`);
+    const msg = `empty album tag for ${file.relativePath} (${resolvedFormat}), falling back to "${fallback.album}"`;
+    console.info(`Breve local indexer: ${msg}`);
+    logInfo('local-indexer', msg);
+  } else if (!meta) {
+    logWarn('local-indexer', `no parsed metadata for ${file.relativePath} (${resolvedFormat}), using fallback`);
   }
   const id = existingId || localTrackId(file.fullPath);
 

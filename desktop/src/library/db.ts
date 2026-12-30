@@ -53,6 +53,13 @@ interface TrackRow {
   source_path: string;
   size: number | null;
   modified_at: number;
+  genre: string | null;
+  label: string | null;
+  copyright: string | null;
+  isrc: string | null;
+  lyrics: string | null;
+  metadata_locked: number;
+  custom_cover_path: string | null;
 }
 
 interface AlbumRow {
@@ -106,12 +113,19 @@ function rowToTrack(row: TrackRow): SourceTrack {
     bitrate: row.bitrate,
     sampleRate: row.sample_rate,
     bitDepth: row.bit_depth,
-    artworkPath: row.artwork_path,
+    artworkPath: row.custom_cover_path || row.artwork_path,
     streamUrl: row.stream_url,
     source: row.source,
     sourcePath: row.source_path,
     size: row.size ?? null,
     modifiedAt: row.modified_at,
+    genre: row.genre ?? null,
+    label: row.label ?? null,
+    copyright: row.copyright ?? null,
+    isrc: row.isrc ?? null,
+    lyrics: row.lyrics ?? null,
+    metadataLocked: Boolean(row.metadata_locked),
+    customCoverPath: row.custom_cover_path ?? null,
   };
 }
 
@@ -223,8 +237,21 @@ export class LibraryDatabase {
     `);
 
     const cols = this.db.prepare('PRAGMA table_info(tracks)').all() as unknown as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === 'size')) {
-      this.db.exec('ALTER TABLE tracks ADD COLUMN size INTEGER');
+    const existingCols = new Set(cols.map((c) => c.name));
+    const additions: Array<[string, string]> = [
+      ['size', 'INTEGER'],
+      ['genre', 'TEXT'],
+      ['label', 'TEXT'],
+      ['copyright', 'TEXT'],
+      ['isrc', 'TEXT'],
+      ['lyrics', 'TEXT'],
+      ['metadata_locked', 'INTEGER NOT NULL DEFAULT 0'],
+      ['custom_cover_path', 'TEXT'],
+    ];
+    for (const [col, def] of additions) {
+      if (!existingCols.has(col)) {
+        this.db.exec(`ALTER TABLE tracks ADD COLUMN ${col} ${def}`);
+      }
     }
 
     this.migrateLegacyRcloneSource();
@@ -356,22 +383,30 @@ export class LibraryDatabase {
       INSERT INTO tracks (
         id, title, artist, album, album_artist, track_number, disc_number, year,
         duration, format, bitrate, sample_rate, bit_depth, artwork_path,
-        stream_url, source, source_path, size, modified_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        stream_url, source, source_path, size, modified_at,
+        genre, label, copyright, isrc, lyrics, metadata_locked, custom_cover_path
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
-        title = excluded.title,
-        artist = excluded.artist,
-        album = excluded.album,
-        album_artist = excluded.album_artist,
-        track_number = excluded.track_number,
-        disc_number = excluded.disc_number,
-        year = excluded.year,
+        title = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.title ELSE excluded.title END,
+        artist = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.artist ELSE excluded.artist END,
+        album = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.album ELSE excluded.album END,
+        album_artist = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.album_artist ELSE excluded.album_artist END,
+        track_number = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.track_number ELSE excluded.track_number END,
+        disc_number = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.disc_number ELSE excluded.disc_number END,
+        year = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.year ELSE excluded.year END,
+        genre = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.genre ELSE excluded.genre END,
+        label = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.label ELSE excluded.label END,
+        copyright = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.copyright ELSE excluded.copyright END,
+        isrc = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.isrc ELSE excluded.isrc END,
+        lyrics = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.lyrics ELSE excluded.lyrics END,
+        artwork_path = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.artwork_path ELSE excluded.artwork_path END,
+        custom_cover_path = CASE WHEN tracks.metadata_locked = 1 AND excluded.metadata_locked = 0 THEN tracks.custom_cover_path ELSE excluded.custom_cover_path END,
+        metadata_locked = CASE WHEN tracks.metadata_locked = 1 OR excluded.metadata_locked = 1 THEN 1 ELSE 0 END,
         duration = excluded.duration,
         format = excluded.format,
         bitrate = excluded.bitrate,
         sample_rate = excluded.sample_rate,
         bit_depth = excluded.bit_depth,
-        artwork_path = excluded.artwork_path,
         stream_url = excluded.stream_url,
         source = excluded.source,
         source_path = excluded.source_path,
@@ -400,6 +435,13 @@ export class LibraryDatabase {
         t.sourcePath,
         t.size ?? null,
         t.modifiedAt,
+        t.genre ?? null,
+        t.label ?? null,
+        t.copyright ?? null,
+        t.isrc ?? null,
+        t.lyrics ?? null,
+        t.metadataLocked ? 1 : 0,
+        t.customCoverPath ?? null,
       );
     }
   }

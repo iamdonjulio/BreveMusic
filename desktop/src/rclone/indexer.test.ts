@@ -45,13 +45,20 @@ describe('rclone directory crawler & fallback tag parser', () => {
     expect(parseDirectoryListing(html)).toEqual(['Radiohead/', '01%20Airbag.flac', 'cover.jpg']);
   });
 
-  it('extracts fallback tags from folder and filename conventions', () => {
+  it('extracts fallback album from immediate folder and keeps Unknown Artist for untagged paths', () => {
     expect(fallbackMetadataFromPath('Radiohead/OK Computer (1997)/01 - Airbag.wav')).toEqual({
       title: 'Airbag',
-      artist: 'Radiohead',
+      artist: 'Unknown Artist',
       album: 'OK Computer',
       trackNumber: 1,
       year: 1997,
+    });
+    expect(fallbackMetadataFromPath('ACDs/24 [2016-ACDRip-WAV]/01 - Kaalam.wav')).toEqual({
+      title: 'Kaalam',
+      artist: 'Unknown Artist',
+      album: '24 [2016-ACDRip-WAV]',
+      trackNumber: 1,
+      year: null,
     });
 
     expect(fallbackMetadataFromPath('Singles/02. Untitled Demo.aif')).toEqual({
@@ -116,7 +123,7 @@ describe('rclone directory crawler & fallback tag parser', () => {
     expect(rangeHeadersSeen[0]).toMatch(/^bytes=0-/);
     expect(tracks[0]).toMatchObject({
       title: 'Test Track',
-      artist: 'Artist A',
+      artist: 'Unknown Artist',
       album: 'Album One',
       trackNumber: 1,
       year: 2022,

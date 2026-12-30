@@ -43,6 +43,15 @@ export interface SourceTrack {
   size?: number | null;
   /** Last modified timestamp (epoch ms). */
   modifiedAt: number;
+  genre?: string | null;
+  label?: string | null;
+  copyright?: string | null;
+  isrc?: string | null;
+  lyrics?: string | null;
+  /** True when user-edited in Breve so rescans preserve user metadata/artwork. */
+  metadataLocked?: boolean;
+  /** Optional custom cover art URI saved by user when file tags cannot be written. */
+  customCoverPath?: string | null;
 }
 
 /** Album grouping derived from indexed tracks. */
@@ -155,4 +164,35 @@ export interface DetailedTrackTags {
   isrc: string | null;
   lyrics: string | null;
   artworkDataUrl: string | null;
+}
+
+export interface SaveTrackTagsResult {
+  track: SourceTrack;
+  tags: DetailedTrackTags;
+  storage: 'file-and-library' | 'library-only';
+  warning?: string | null;
+}
+
+export interface EnrichTagsRequest {
+  title: string;
+  artist?: string | null;
+  album?: string | null;
+  needArtwork?: boolean;
+  needLyrics?: boolean;
+}
+
+export interface EnrichTagsResult {
+  matched: boolean;
+  source: string | null;
+  queryUsed: string | null;
+  statusMessage: string;
+  error?: string | null;
+  fields: {
+    artist?: string | null;
+    album?: string | null;
+    year?: string | null;
+    label?: string | null;
+    artworkDataUrl?: string | null;
+    lyrics?: string | null;
+  };
 }
