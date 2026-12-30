@@ -1,4 +1,4 @@
-import type { SourceTrack } from '@bitchord/shared/sources';
+import { isRcloneSourceId, type SourceTrack } from '@bitchord/shared/sources';
 import { useQuery } from '@tanstack/react-query';
 import { Copy, Loader2 } from 'lucide-react';
 import { useEffect } from 'react';
@@ -41,7 +41,9 @@ export function formatSampleRateBitDepth(sampleRateHz: number | null | undefined
 }
 
 function formatSourceLabel(source: SourceTrack['source'] | undefined, fallbackClient?: string | null): string | null {
-  if (source === 'rclone') return 'rclone HTTP';
+  if (!source) return fallbackClient || null;
+  if (source === 'local') return 'Local Folder';
+  if (isRcloneSourceId(source)) return 'rclone HTTP';
   if (source === 'jellyfin') return 'Jellyfin';
   return fallbackClient || null;
 }

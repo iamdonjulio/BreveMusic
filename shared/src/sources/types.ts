@@ -1,5 +1,14 @@
-/** Supported media sources. */
-export type SourceId = 'rclone' | 'jellyfin';
+/** Supported media sources (`local`, `jellyfin`, legacy `'rclone'`, or named `'rcl_<id>'` sources). */
+export type RcloneSourceId = `rcl_${string}`;
+export type SourceId = 'local' | 'rclone' | 'jellyfin' | RcloneSourceId;
+
+export function isRcloneSourceId(id: string): id is 'rclone' | RcloneSourceId {
+  return id === 'rclone' || id.startsWith('rcl_');
+}
+
+export function isValidSourceId(id: string): id is SourceId {
+  return id === 'local' || id === 'jellyfin' || isRcloneSourceId(id);
+}
 
 /**
  * Source-agnostic normalized track model stored in SQLite and consumed by the renderer UI.

@@ -160,17 +160,26 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
       return () => ipcRenderer.removeListener('bitchord-library:scan-progress', handler);
     },
   },
+  local: {
+    getConfig: () => ipcRenderer.invoke('bitchord-local:get-config'),
+    addFolder: (folderPath?: string) => ipcRenderer.invoke('bitchord-local:add-folder', folderPath),
+    removeFolder: (folderPath: string) => ipcRenderer.invoke('bitchord-local:remove-folder', folderPath),
+    setConfig: (patch: unknown) => ipcRenderer.invoke('bitchord-local:set-config', patch),
+  },
   rclone: {
-    getConfig: () => ipcRenderer.invoke('bitchord-rclone:get-config'),
-    setConfig: (patch: unknown) => ipcRenderer.invoke('bitchord-rclone:set-config', patch),
-    status: () => ipcRenderer.invoke('bitchord-rclone:status'),
-    start: () => ipcRenderer.invoke('bitchord-rclone:start'),
-    stop: () => ipcRenderer.invoke('bitchord-rclone:stop'),
+    listSources: () => ipcRenderer.invoke('bitchord-rclone:list-sources'),
+    getDefaults: () => ipcRenderer.invoke('bitchord-rclone:get-defaults'),
+    setDefaults: (patch: unknown) => ipcRenderer.invoke('bitchord-rclone:set-defaults', patch),
+    createSource: (input: unknown) => ipcRenderer.invoke('bitchord-rclone:create-source', input),
+    updateSource: (id: string, patch: unknown) => ipcRenderer.invoke('bitchord-rclone:update-source', id, patch),
+    removeSource: (id: string) => ipcRenderer.invoke('bitchord-rclone:remove-source', id),
+    startSource: (id: string) => ipcRenderer.invoke('bitchord-rclone:start-source', id),
+    stopSource: (id: string) => ipcRenderer.invoke('bitchord-rclone:stop-source', id),
     pickFile: (kind: 'exe' | 'conf') => ipcRenderer.invoke('bitchord-rclone:pick-file', kind),
-    onStatusChange: (callback: (status: unknown) => void) => {
+    onStatusesChange: (callback: (statuses: unknown) => void) => {
       const handler = (_event: unknown, value: unknown) => callback(value);
-      ipcRenderer.on('bitchord-rclone:status-change', handler);
-      return () => ipcRenderer.removeListener('bitchord-rclone:status-change', handler);
+      ipcRenderer.on('bitchord-rclone:statuses-change', handler);
+      return () => ipcRenderer.removeListener('bitchord-rclone:statuses-change', handler);
     },
   },
   updates: {

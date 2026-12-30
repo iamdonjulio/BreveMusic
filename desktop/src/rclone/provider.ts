@@ -1,8 +1,14 @@
-import type { SourceHealth, SourceProvider, SourceScanContext, SourceTrack } from '@bitchord/shared/sources';
+import type {
+  SourceHealth,
+  SourceId,
+  SourceProvider,
+  SourceScanContext,
+  SourceTrack,
+} from '@bitchord/shared/sources';
 import type { LibraryDatabase } from '../library/db';
-import { loadRcloneConfig } from './config';
+import { getRcloneSource, loadRcloneConfig, resolveEffectiveRcloneConfig } from './config';
 import { crawlAndIndexRclone, encodeRelativePath } from './indexer';
-import type { RcloneProcessManager } from './process';
+import type { RcloneProcessPool } from './process';
 
 function extractRemoteFolderHint(remote: string): string | undefined {
   const afterColon = remote.includes(':') ? remote.slice(remote.indexOf(':') + 1) : remote;
@@ -11,26 +17,41 @@ function extractRemoteFolderHint(remote: string): string | undefined {
 }
 
 export class RcloneSourceProvider implements SourceProvider {
-  readonly id = 'rclone' as const;
-  readonly name = 'rclone HTTP';
+  readonly id: SourceId;
+  private sourceName: string;
 
   constructor(
+    id: SourceId,
+    name: string,
     private readonly db: LibraryDatabase,
-    private readonly processManager: RcloneProcessManager,
-  ) {}
+    private readonly processPool: RcloneProcessPool,
+  ) {
+    this.id = id;
+    this.sourceName = name;
+  }
+
+  get name(): string {
+    return this.sourceName;
+  }
+
+  setName(nextName: string): void {
+    this.sourceName = nextName;
+  }
 
   async scan(context?: SourceScanContext) {
     const started = Date.now();
-    const config = loadRcloneConfig(this.db);
-    let status = this.processManager.getStatus();
+    const rawSource = getRcloneSource(this.db, this.id);
+    const effective = rawSource ? resolveEffectiveRcloneConfig(this.db, rawSource) : loadRcloneConfig(this.db);
+
+    let status = this.processPool.getStatus(this.id);
     if (context?.force || status.state !== 'running' || !status.baseUrl) {
-      status = await this.processManager.start(config);
+      status = await this.processPool.start(this.id, effective);
     }
 
     if (status.state !== 'running' || !status.baseUrl) {
       const message = status.error || 'rclone HTTP server is not running.';
       context?.onProgress?.({
-        source: 'rclone',
+        source: this.id,
         phase: 'error',
         scanned: 0,
         total: 0,
@@ -39,7 +60,7 @@ export class RcloneSourceProvider implements SourceProvider {
       return {
         tracks: [],
         result: {
-          source: 'rclone' as const,
+          source: this.id,
           indexedCount: 0,
           removedCount: 0,
           errors: [message],
@@ -49,24 +70,25 @@ export class RcloneSourceProvider implements SourceProvider {
     }
 
     return crawlAndIndexRclone({
+      sourceId: this.id,
       baseUrl: status.baseUrl,
       db: this.db,
-      rcloneConfig: config,
+      rcloneConfig: effective,
       force: context?.force,
       refreshServer: context?.force
         ? undefined
         : async () => {
-            const restarted = await this.processManager.start(config);
+            const restarted = await this.processPool.start(this.id, effective);
             return restarted.state === 'running' ? restarted.baseUrl : null;
           },
       onProgress: context?.onProgress,
       signal: context?.signal,
-      remoteFolderHint: extractRemoteFolderHint(config.remote),
+      remoteFolderHint: extractRemoteFolderHint(effective.remote),
     });
   }
 
   getStreamUrl(track: SourceTrack): string {
-    const baseUrl = this.processManager.getStatus().baseUrl;
+    const baseUrl = this.processPool.getStatus(this.id).baseUrl;
     if (!baseUrl) return track.streamUrl;
     return `${baseUrl}/${encodeRelativePath(track.sourcePath)}`;
   }
@@ -76,6 +98,6 @@ export class RcloneSourceProvider implements SourceProvider {
   }
 
   healthCheck(): Promise<SourceHealth> {
-    return this.processManager.healthCheck();
+    return this.processPool.healthCheck(this.id);
   }
 }

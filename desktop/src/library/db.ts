@@ -199,11 +199,55 @@ export class LibraryDatabase {
         config_json TEXT NOT NULL,
         last_scanned_at INTEGER
       );
+
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL
+      );
     `);
 
     const cols = this.db.prepare('PRAGMA table_info(tracks)').all() as unknown as Array<{ name: string }>;
     if (!cols.some((c) => c.name === 'size')) {
       this.db.exec('ALTER TABLE tracks ADD COLUMN size INTEGER');
+    }
+
+    this.migrateLegacyRcloneSource();
+  }
+
+  /**
+   * Migrates a legacy single `'rclone'` source row and its tracks/albums to `'rcl_default'`
+   * so existing library metadata and playback history remain intact under multi-source rclone.
+   */
+  migrateLegacyRcloneSource(): void {
+    const legacySource = this.db.prepare("SELECT * FROM sources WHERE id = 'rclone'").get() as unknown as SourceRow | undefined;
+    const hasDefault = this.db.prepare("SELECT 1 FROM sources WHERE id = 'rcl_default'").get();
+    const hasLegacyTracks = this.db.prepare("SELECT 1 FROM tracks WHERE source = 'rclone' LIMIT 1").get();
+    if ((!legacySource && !hasLegacyTracks) || hasDefault) return;
+
+    this.db.exec('BEGIN');
+    try {
+      if (legacySource) {
+        let nextName = legacySource.name;
+        try {
+          const parsed = JSON.parse(legacySource.config_json) as { name?: string; remote?: string };
+          nextName = parsed.name?.trim() || parsed.remote?.trim() || 'rclone HTTP';
+        } catch {
+          // Keep existing name if JSON is malformed.
+        }
+        this.db
+          .prepare(
+            `INSERT INTO sources (id, name, enabled, config_json, last_scanned_at)
+             VALUES ('rcl_default', ?, ?, ?, ?)`,
+          )
+          .run(nextName, legacySource.enabled, legacySource.config_json, legacySource.last_scanned_at);
+        this.db.exec("DELETE FROM sources WHERE id = 'rclone'");
+      }
+      this.db.exec("UPDATE tracks SET source = 'rcl_default' WHERE source = 'rclone'");
+      this.db.exec("UPDATE albums SET source = 'rcl_default' WHERE source = 'rclone'");
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
     }
   }
 
@@ -600,5 +644,41 @@ export class LibraryDatabase {
       configJson: row.config_json,
       lastScannedAt: row.last_scanned_at,
     }));
+  }
+
+  /** Removes a source config and all tracks/albums belonging to it. */
+  deleteSource(id: SourceId): { removedTracks: number } {
+    this.db.exec('BEGIN');
+    try {
+      const info = this.db.prepare('DELETE FROM tracks WHERE source = ?').run(id);
+      this.db.prepare('DELETE FROM sources WHERE id = ?').run(id);
+      this.rebuildAlbums();
+      this.db.exec('COMMIT');
+      return { removedTracks: Number(info.changes ?? 0) };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  getSetting<T = unknown>(key: string): T | null {
+    const row = this.db.prepare('SELECT value_json FROM settings WHERE key = ?').get(key) as
+      | { value_json: string }
+      | undefined;
+    if (!row) return null;
+    try {
+      return JSON.parse(row.value_json) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  setSetting(key: string, value: unknown): void {
+    this.db
+      .prepare(
+        `INSERT INTO settings (key, value_json) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`,
+      )
+      .run(key, JSON.stringify(value));
   }
 }

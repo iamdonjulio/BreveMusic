@@ -238,13 +238,19 @@ export class YouTubeEngine {
       if (wantExclusive) {
         const res = local?.path
           ? await startExclusiveForLocal(local.path, startSec, autoplay)
-          : libraryTrack?.streamUrl
+          : libraryTrack?.source === 'local' && libraryTrack.sourcePath
             ? await desktop?.exclusiveAudio?.start({
-                url: libraryTrack.streamUrl,
+                path: libraryTrack.sourcePath,
                 startSec,
                 paused: !autoplay,
               })
-            : null;
+            : libraryTrack?.streamUrl
+              ? await desktop?.exclusiveAudio?.start({
+                  url: libraryTrack.streamUrl,
+                  startSec,
+                  paused: !autoplay,
+                })
+              : null;
         if (res?.ok) {
           this.exclusiveActive = true;
           this.exclusivePaused = !autoplay;

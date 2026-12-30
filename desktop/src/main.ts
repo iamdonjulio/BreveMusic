@@ -28,6 +28,7 @@ import {
 import { serveUpdates } from './updates';
 import { ARTWORK_SCHEME } from './library/db';
 import { closeLibraryDb, serveLibrary } from './library/ipc';
+import { LOCAL_SRC_SCHEME } from './local/indexer';
 
 
 /**
@@ -69,6 +70,10 @@ protocol.registerSchemesAsPrivileged([
   },
   {
     scheme: ARTWORK_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
+  },
+  {
+    scheme: LOCAL_SRC_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
   },
 ]);
@@ -268,6 +273,7 @@ const LOCAL_AUDIO_MIME_BY_EXT: Record<string, string> = {
   '.m4a': 'audio/mp4',
   '.aac': 'audio/aac',
   '.ogg': 'audio/ogg',
+  '.opus': 'audio/opus',
 };
 
 /**

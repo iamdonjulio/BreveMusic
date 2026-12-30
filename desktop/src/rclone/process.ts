@@ -32,9 +32,23 @@ export async function isPortFree(port: number, host = '127.0.0.1'): Promise<bool
   });
 }
 
-export async function findAvailableLocalPort(preferred = 8080): Promise<number> {
-  if (preferred > 0 && preferred <= 65535 && (await isPortFree(preferred))) {
+export async function findAvailableLocalPort(
+  preferred = 8080,
+  excludedPorts: ReadonlySet<number> = new Set(),
+): Promise<number> {
+  if (
+    preferred > 0 &&
+    preferred <= 65535 &&
+    !excludedPorts.has(preferred) &&
+    (await isPortFree(preferred))
+  ) {
     return preferred;
+  }
+  for (let offset = 1; offset <= 20; offset += 1) {
+    const candidate = preferred + offset;
+    if (candidate > 0 && candidate <= 65535 && !excludedPorts.has(candidate) && (await isPortFree(candidate))) {
+      return candidate;
+    }
   }
   return new Promise((resolve, reject) => {
     const server = createServer();
@@ -280,5 +294,109 @@ export class RcloneProcessManager {
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
+  }
+}
+
+export interface RclonePoolStatusEvent {
+  sourceId: string;
+  status: RcloneStatus;
+  statuses: Record<string, RcloneStatus>;
+}
+
+const STOPPED_STATUS: RcloneStatus = {
+  state: 'stopped',
+  pid: null,
+  port: null,
+  baseUrl: null,
+  error: null,
+};
+
+/**
+ * Manages one `rclone serve http` child process per configured rclone source ID
+ * so multiple remotes can stream concurrently on distinct `127.0.0.1` ports.
+ */
+export class RcloneProcessPool {
+  private readonly managers = new Map<string, { manager: RcloneProcessManager; unsubscribe: () => void }>();
+  private readonly listeners = new Set<(event: RclonePoolStatusEvent) => void>();
+
+  constructor(private readonly deps: RcloneProcessDeps = {}) {}
+
+  private ensureManager(sourceId: string): RcloneProcessManager {
+    const existing = this.managers.get(sourceId);
+    if (existing) return existing.manager;
+
+    const manager = new RcloneProcessManager({
+      ...this.deps,
+      findPort:
+        this.deps.findPort ??
+        ((preferred) => findAvailableLocalPort(preferred, this.getReservedPorts(sourceId))),
+    });
+    const unsubscribe = manager.onStatusChange((status) => {
+      const statuses = this.listStatuses();
+      for (const listener of this.listeners) {
+        listener({ sourceId, status, statuses });
+      }
+    });
+    this.managers.set(sourceId, { manager, unsubscribe });
+    return manager;
+  }
+
+  getReservedPorts(excludeSourceId?: string): Set<number> {
+    const ports = new Set<number>();
+    for (const [id, entry] of this.managers.entries()) {
+      if (id === excludeSourceId) continue;
+      const st = entry.manager.getStatus();
+      if ((st.state === 'running' || st.state === 'starting') && st.port) {
+        ports.add(st.port);
+      }
+    }
+    return ports;
+  }
+
+  getStatus(sourceId: string): RcloneStatus {
+    return this.managers.get(sourceId)?.manager.getStatus() ?? { ...STOPPED_STATUS };
+  }
+
+  listStatuses(): Record<string, RcloneStatus> {
+    const out: Record<string, RcloneStatus> = {};
+    for (const [id, entry] of this.managers.entries()) {
+      out[id] = entry.manager.getStatus();
+    }
+    return out;
+  }
+
+  onStatusChange(listener: (event: RclonePoolStatusEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  start(sourceId: string, config: RcloneConfig): Promise<RcloneStatus> {
+    return this.ensureManager(sourceId).start(config);
+  }
+
+  async stop(sourceId: string): Promise<void> {
+    const entry = this.managers.get(sourceId);
+    if (!entry) return;
+    await entry.manager.stop();
+  }
+
+  async remove(sourceId: string): Promise<void> {
+    const entry = this.managers.get(sourceId);
+    if (!entry) return;
+    await entry.manager.stop();
+    entry.unsubscribe();
+    this.managers.delete(sourceId);
+  }
+
+  async stopAll(): Promise<void> {
+    await Promise.all([...this.managers.values()].map((entry) => entry.manager.stop().catch(() => {})));
+  }
+
+  healthCheck(sourceId: string): Promise<SourceHealth> {
+    const entry = this.managers.get(sourceId);
+    if (!entry) {
+      return Promise.resolve({ ok: false, message: 'rclone source is stopped' });
+    }
+    return entry.manager.healthCheck();
   }
 }

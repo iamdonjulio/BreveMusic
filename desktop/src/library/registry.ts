@@ -1,22 +1,60 @@
-import { jellyfinSourceStub, type ScanProgress, type ScanResult, type SourceHealth, type SourceId, type SourceProvider, type SourceTrack } from '@bitchord/shared/sources';
-import type { LibraryDatabase } from './db';
-import { RcloneProcessManager } from '../rclone/process';
+import {
+  isRcloneSourceId,
+  jellyfinSourceStub,
+  type ScanProgress,
+  type ScanResult,
+  type SourceHealth,
+  type SourceId,
+  type SourceProvider,
+  type SourceTrack,
+} from '@bitchord/shared/sources';
+import { LocalSourceProvider } from '../local/provider';
+import { listRcloneSources } from '../rclone/config';
+import { RcloneProcessPool } from '../rclone/process';
 import { RcloneSourceProvider } from '../rclone/provider';
+import type { LibraryDatabase } from './db';
 
 export class SourceRegistry {
   private readonly providers = new Map<SourceId, SourceProvider>();
   private readonly activeScans = new Map<SourceId, Promise<ScanResult>>();
+  readonly localProvider: LocalSourceProvider;
 
   constructor(
     private readonly db: LibraryDatabase,
-    readonly rcloneManager = new RcloneProcessManager(),
+    readonly rclonePool = new RcloneProcessPool(),
   ) {
-    this.register(new RcloneSourceProvider(db, rcloneManager));
+    this.localProvider = new LocalSourceProvider(db);
+    this.register(this.localProvider);
     this.register(jellyfinSourceStub);
+    this.syncRcloneProviders();
   }
 
   register(provider: SourceProvider): void {
     this.providers.set(provider.id, provider);
+  }
+
+  unregister(id: SourceId): void {
+    this.providers.delete(id);
+  }
+
+  syncRcloneProviders(): void {
+    const configured = listRcloneSources(this.db);
+    const activeIds = new Set<SourceId>(configured.map((s) => s.id));
+
+    for (const existingId of [...this.providers.keys()]) {
+      if (isRcloneSourceId(existingId) && !activeIds.has(existingId)) {
+        this.providers.delete(existingId);
+      }
+    }
+
+    for (const src of configured) {
+      const existing = this.providers.get(src.id);
+      if (existing instanceof RcloneSourceProvider) {
+        existing.setName(src.name);
+      } else {
+        this.register(new RcloneSourceProvider(src.id, src.name, this.db, this.rclonePool));
+      }
+    }
   }
 
   get(id: SourceId): SourceProvider | undefined {
@@ -28,7 +66,12 @@ export class SourceRegistry {
   }
 
   resolveTrack(track: SourceTrack): SourceTrack {
-    const provider = this.providers.get(track.source);
+    let provider = this.providers.get(track.source);
+    if (!provider && track.source === 'rclone') {
+      provider =
+        this.providers.get('rcl_default') ??
+        [...this.providers.values()].find((p) => isRcloneSourceId(p.id));
+    }
     if (!provider) return track;
     const resolvedUrl = provider.getStreamUrl(track);
     if (typeof resolvedUrl !== 'string' || resolvedUrl === track.streamUrl) return track;
@@ -63,6 +106,9 @@ export class SourceRegistry {
     onProgress?: (progress: ScanProgress) => void,
     options?: { force?: boolean },
   ): Promise<ScanResult> {
+    if (isRcloneSourceId(id)) {
+      this.syncRcloneProviders();
+    }
     const provider = this.providers.get(id);
     if (!provider) {
       return {
@@ -84,13 +130,13 @@ export class SourceRegistry {
 
       const { removedCount } = this.db.applyIncrementalSync(provider.id, delta.upserts, delta.removeIds);
       const existing = this.db.getSourceConfig(provider.id);
-      this.db.saveSourceConfig({
-        id: provider.id,
-        name: provider.name,
-        enabled: existing?.enabled ?? true,
-        configJson: existing?.configJson ?? '{}',
-        lastScannedAt: Date.now(),
-      });
+      if (existing) {
+        this.db.saveSourceConfig({
+          ...existing,
+          name: provider.name,
+          lastScannedAt: Date.now(),
+        });
+      }
       return {
         ...result,
         removedCount,

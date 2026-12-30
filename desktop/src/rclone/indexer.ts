@@ -3,20 +3,18 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { extname } from 'node:path';
 import type { IAudioMetadata } from 'music-metadata';
-import type { ScanProgress, SourceScanResult, SourceTrack } from '@bitchord/shared/sources';
+import type { ScanProgress, SourceId, SourceScanResult, SourceTrack } from '@bitchord/shared/sources';
 import type { LibraryDatabase } from '../library/db';
+import {
+  fallbackMetadataFromPath,
+  formatNameForExt,
+  mimeForAudioExt,
+  SUPPORTED_AUDIO_EXTENSIONS,
+  type FallbackTags,
+} from '../library/metadata';
 import { detectDefaultRclonePath, type RcloneConfig } from './config';
 
-export const SUPPORTED_AUDIO_EXTENSIONS = new Set([
-  '.flac',
-  '.wav',
-  '.aif',
-  '.aiff',
-  '.mp3',
-  '.m4a',
-  '.aac',
-  '.ogg',
-]);
+export { SUPPORTED_AUDIO_EXTENSIONS, fallbackMetadataFromPath, type FallbackTags };
 
 const INITIAL_RANGE_BYTES = 1024 * 1024; // 1 MB initial header read
 const EXPANDED_RANGE_BYTES = 4 * 1024 * 1024; // 4 MB fallback if large embedded art
@@ -153,14 +151,6 @@ export async function listAudioFilesViaLsjson(
   return parseRcloneLsjsonOutput(stdout, baseUrl);
 }
 
-export interface FallbackTags {
-  title: string;
-  artist: string;
-  album: string;
-  trackNumber: number | null;
-  year: number | null;
-}
-
 function decodeHtmlEntities(str: string): string {
   return str
     .replace(/&amp;/g, '&')
@@ -170,90 +160,9 @@ function decodeHtmlEntities(str: string): string {
     .replace(/&#39;/g, "'");
 }
 
-function mimeForExt(ext: string): string | undefined {
-  switch (ext.toLowerCase()) {
-    case '.flac':
-      return 'audio/flac';
-    case '.wav':
-      return 'audio/wav';
-    case '.aif':
-    case '.aiff':
-      return 'audio/aiff';
-    case '.mp3':
-      return 'audio/mpeg';
-    case '.m4a':
-    case '.aac':
-      return 'audio/mp4';
-    case '.ogg':
-      return 'audio/ogg';
-    default:
-      return undefined;
-  }
-}
-
-function formatNameForExt(ext: string, container?: string, codec?: string): string {
-  const c = (codec || container || '').toUpperCase();
-  if (c.includes('FLAC')) return 'FLAC';
-  if (c.includes('ALAC')) return 'ALAC';
-  if (c.includes('PCM') || ext.toLowerCase() === '.wav') return 'WAV';
-  if (c.includes('AIFF') || ext.toLowerCase() === '.aif' || ext.toLowerCase() === '.aiff') return 'AIFF';
-  if (c.includes('MP3') || c.includes('MPEG') || ext.toLowerCase() === '.mp3') return 'MP3';
-  if (c.includes('AAC') || ext.toLowerCase() === '.m4a' || ext.toLowerCase() === '.aac') return 'AAC';
-  if (c.includes('VORBIS') || c.includes('OPUS') || ext.toLowerCase() === '.ogg') return 'OGG';
-  return ext.replace(/^\./, '').toUpperCase() || 'AUDIO';
-}
-
-export function stableTrackId(sourcePath: string): string {
-  return `rcl_${createHash('sha1').update(sourcePath).digest('hex').slice(0, 20)}`;
-}
-
-/**
- * Fallback tag extractor for untagged `.wav`, `.aif`, or folder-organized tracks.
- * Handles layouts like `Artist/Album (2001)/01 - Title.flac`, `Album/01 Title.wav`,
- * or single-folder remotes (`remoteFolderHint` used as album when no parent folder exists).
- */
-export function fallbackMetadataFromPath(relativePath: string, remoteFolderHint?: string): FallbackTags {
-  const segments = relativePath.split('/').filter(Boolean);
-  const rawFile = segments.pop() ?? relativePath;
-  const ext = extname(rawFile);
-  const base = ext ? rawFile.slice(0, -ext.length) : rawFile;
-
-  let trackNumber: number | null = null;
-  let title = base.trim();
-  const trackMatch = /^(\d{1,3})\s*(?:[-._]|\s)\s*(.+)$/.exec(title);
-  if (trackMatch) {
-    const parsedNum = Number.parseInt(trackMatch[1]!, 10);
-    if (Number.isFinite(parsedNum) && parsedNum > 0) trackNumber = parsedNum;
-    title = trackMatch[2]!.trim();
-  }
-
-  let album = remoteFolderHint?.trim() || 'Unknown Album';
-  let artist = 'Unknown Artist';
-  let year: number | null = null;
-
-  if (segments.length >= 2) {
-    artist = segments[segments.length - 2]!.trim() || artist;
-    album = segments[segments.length - 1]!.trim() || album;
-  } else if (segments.length === 1) {
-    album = segments[0]!.trim() || album;
-  }
-
-  const yearMatch = /\((\d{4})\)\s*$/.exec(album);
-  if (yearMatch) {
-    const y = Number.parseInt(yearMatch[1]!, 10);
-    if (y >= 1900 && y <= 2100) {
-      year = y;
-      album = album.slice(0, yearMatch.index).trim() || album;
-    }
-  }
-
-  return {
-    title: title || base || 'Untitled',
-    artist,
-    album,
-    trackNumber,
-    year,
-  };
+export function stableTrackId(sourcePath: string, sourceId: SourceId = 'rclone'): string {
+  const key = sourceId === 'rclone' || sourceId === 'rcl_default' ? sourcePath : `${sourceId}::${sourcePath}`;
+  return `rcl_${createHash('sha1').update(key).digest('hex').slice(0, 20)}`;
 }
 
 /** Extracts child directory and file hrefs from an `rclone serve http` HTML directory listing. */
@@ -371,9 +280,11 @@ export async function parseAudioTrackWithRange(
   signal?: AbortSignal,
   remoteFolderHint?: string,
   refreshStreamBaseUrl?: () => Promise<string | null>,
+  sourceId: SourceId = 'rclone',
+  existingId?: string,
 ): Promise<SourceTrack> {
   const ext = extname(file.relativePath).toLowerCase();
-  const mimeType = mimeForExt(ext);
+  const mimeType = mimeForAudioExt(ext);
   const fallback = fallbackMetadataFromPath(file.relativePath, remoteFolderHint);
 
   let streamUrl = file.streamUrl;
@@ -464,7 +375,7 @@ export async function parseAudioTrackWithRange(
   const albumArtist = common?.albumArtist?.trim() || artist;
 
   return {
-    id: stableTrackId(file.relativePath),
+    id: existingId || stableTrackId(file.relativePath, sourceId),
     title: common?.title?.trim() || fallback.title,
     artist,
     album: common?.album?.trim() || fallback.album,
@@ -479,7 +390,7 @@ export async function parseAudioTrackWithRange(
     bitDepth: format?.bitsPerSample ?? null,
     artworkPath,
     streamUrl,
-    source: 'rclone',
+    source: sourceId,
     sourcePath: file.relativePath,
     size: totalBytes ?? null,
     modifiedAt: file.modifiedAt ?? chunk.lastModified,
@@ -487,6 +398,7 @@ export async function parseAudioTrackWithRange(
 }
 
 export interface IndexerOptions {
+  sourceId?: SourceId;
   baseUrl: string;
   db: Pick<LibraryDatabase, 'saveArtwork'> & Partial<Pick<LibraryDatabase, 'getSourceTracks'>>;
   rcloneConfig?: Pick<RcloneConfig, 'rclonePath' | 'configPath' | 'remote'>;
@@ -504,6 +416,7 @@ export interface IndexerOptions {
 }
 
 export async function crawlAndIndexRclone({
+  sourceId = 'rclone',
   baseUrl,
   db,
   rcloneConfig,
@@ -517,7 +430,7 @@ export async function crawlAndIndexRclone({
 }: IndexerOptions): Promise<SourceScanResult> {
   const started = Date.now();
   onProgress?.({
-    source: 'rclone',
+    source: sourceId,
     phase: 'listing',
     scanned: 0,
     total: 0,
@@ -536,13 +449,13 @@ export async function crawlAndIndexRclone({
     files = await crawlAudioFiles(baseUrl, fetchFn, signal);
   }
 
-  const existingTracks = db.getSourceTracks?.('rclone') ?? [];
+  const existingTracks = db.getSourceTracks?.(sourceId) ?? [];
   const existingByPath = new Map(existingTracks.map((t) => [t.sourcePath, t]));
   const remotePathSet = new Set(files.map((f) => f.relativePath));
   const removeIds = existingTracks.filter((t) => !remotePathSet.has(t.sourcePath)).map((t) => t.id);
 
   const skippedTracks: SourceTrack[] = [];
-  const toIndex: CrawledAudioFile[] = [];
+  const toIndex: Array<{ file: CrawledAudioFile; existingId?: string }> = [];
 
   for (const file of files) {
     const existing = existingByPath.get(file.relativePath);
@@ -553,7 +466,7 @@ export async function crawlAndIndexRclone({
     if (!force && existing && modMatches && sizeMatches) {
       skippedTracks.push(existing);
     } else {
-      toIndex.push(file);
+      toIndex.push({ file, existingId: existing?.id });
     }
   }
 
@@ -577,23 +490,32 @@ export async function crawlAndIndexRclone({
     while (cursor < toIndex.length) {
       if (signal?.aborted) return;
       const idx = cursor++;
-      const file = toIndex[idx]!;
+      const { file, existingId } = toIndex[idx]!;
       onProgress?.({
-        source: 'rclone',
+        source: sourceId,
         phase: 'indexing',
         scanned,
         total,
         currentPath: file.relativePath,
       });
       try {
-        const track = await parseAudioTrackWithRange(file, db, fetchFn, signal, remoteFolderHint, refreshOnce);
+        const track = await parseAudioTrackWithRange(
+          file,
+          db,
+          fetchFn,
+          signal,
+          remoteFolderHint,
+          refreshOnce,
+          sourceId,
+          existingId,
+        );
         upserts.push(track);
       } catch (error) {
         errors.push(`${file.relativePath}: ${error instanceof Error ? error.message : String(error)}`);
       } finally {
         scanned += 1;
         onProgress?.({
-          source: 'rclone',
+          source: sourceId,
           phase: 'indexing',
           scanned,
           total,
@@ -606,7 +528,7 @@ export async function crawlAndIndexRclone({
   await Promise.all(workers);
 
   onProgress?.({
-    source: 'rclone',
+    source: sourceId,
     phase: 'done',
     scanned,
     total,
@@ -619,7 +541,7 @@ export async function crawlAndIndexRclone({
       removeIds,
     },
     result: {
-      source: 'rclone',
+      source: sourceId,
       indexedCount: upserts.length,
       skippedCount: skippedTracks.length,
       removedCount: removeIds.length,

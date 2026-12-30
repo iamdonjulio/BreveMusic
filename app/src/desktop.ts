@@ -298,46 +298,116 @@ interface DesktopApi {
     health(sourceId: SourceId): Promise<SourceHealth>;
     onScanProgress(callback: (progress: ScanProgress) => void): () => void;
   };
-  /** rclone zero-mount process manager & settings (desktop/src/rclone/). */
-  rclone?: {
+  /** Local folder library source (desktop/src/local/). */
+  local?: {
     getConfig(): Promise<{
-      rclonePath: string;
-      configPath: string;
-      remote: string;
-      port: number;
-      enabled: boolean;
+      folders: Array<{ path: string; name: string }>;
       syncOnLaunch: boolean;
     } | null>;
-    setConfig(patch: {
-      rclonePath?: string;
-      configPath?: string;
-      remote?: string;
+    addFolder(folderPath?: string): Promise<{
+      folders: Array<{ path: string; name: string }>;
+      syncOnLaunch: boolean;
+    } | null>;
+    removeFolder(folderPath: string): Promise<{
+      folders: Array<{ path: string; name: string }>;
+      syncOnLaunch: boolean;
+    } | null>;
+    setConfig(patch: { syncOnLaunch?: boolean }): Promise<{
+      folders: Array<{ path: string; name: string }>;
+      syncOnLaunch: boolean;
+    } | null>;
+  };
+  /** Multi-source rclone zero-mount process pool & settings (desktop/src/rclone/). */
+  rclone?: {
+    listSources(): Promise<
+      Array<{
+        id: string;
+        name: string;
+        rclonePath: string;
+        configPath: string;
+        remote: string;
+        port: number;
+        enabled: boolean;
+        syncOnLaunch: boolean;
+        lastScannedAt: number | null;
+        status: {
+          state: 'stopped' | 'starting' | 'running' | 'error';
+          pid: number | null;
+          port: number | null;
+          baseUrl: string | null;
+          error: string | null;
+        };
+      }>
+    >;
+    getDefaults(): Promise<{ rclonePath: string; configPath: string } | null>;
+    setDefaults(patch: { rclonePath?: string; configPath?: string }): Promise<{
+      rclonePath: string;
+      configPath: string;
+    } | null>;
+    createSource(input: {
+      name?: string;
+      remote: string;
       port?: number;
       enabled?: boolean;
       syncOnLaunch?: boolean;
+      rclonePath?: string;
+      configPath?: string;
     }): Promise<{
+      id: string;
+      name: string;
       rclonePath: string;
       configPath: string;
       remote: string;
       port: number;
       enabled: boolean;
       syncOnLaunch: boolean;
+      lastScannedAt: number | null;
+      status: {
+        state: 'stopped' | 'starting' | 'running' | 'error';
+        pid: number | null;
+        port: number | null;
+        baseUrl: string | null;
+        error: string | null;
+      };
     } | null>;
-    status(): Promise<{
+    updateSource(
+      id: string,
+      patch: {
+        name?: string;
+        rclonePath?: string;
+        configPath?: string;
+        remote?: string;
+        port?: number;
+        enabled?: boolean;
+        syncOnLaunch?: boolean;
+      },
+    ): Promise<{
+      id: string;
+      name: string;
+      rclonePath: string;
+      configPath: string;
+      remote: string;
+      port: number;
+      enabled: boolean;
+      syncOnLaunch: boolean;
+      lastScannedAt: number | null;
+      status: {
+        state: 'stopped' | 'starting' | 'running' | 'error';
+        pid: number | null;
+        port: number | null;
+        baseUrl: string | null;
+        error: string | null;
+      };
+    } | null>;
+    removeSource(id: string): Promise<boolean>;
+    startSource(id: string): Promise<{
       state: 'stopped' | 'starting' | 'running' | 'error';
       pid: number | null;
       port: number | null;
       baseUrl: string | null;
       error: string | null;
     } | null>;
-    start(): Promise<{
-      state: 'stopped' | 'starting' | 'running' | 'error';
-      pid: number | null;
-      port: number | null;
-      baseUrl: string | null;
-      error: string | null;
-    } | null>;
-    stop(): Promise<{
+    stopSource(id: string): Promise<{
       state: 'stopped' | 'starting' | 'running' | 'error';
       pid: number | null;
       port: number | null;
@@ -345,14 +415,19 @@ interface DesktopApi {
       error: string | null;
     } | null>;
     pickFile(kind: 'exe' | 'conf'): Promise<string | null>;
-    onStatusChange(
-      callback: (status: {
-        state: 'stopped' | 'starting' | 'running' | 'error';
-        pid: number | null;
-        port: number | null;
-        baseUrl: string | null;
-        error: string | null;
-      }) => void,
+    onStatusesChange(
+      callback: (
+        statuses: Record<
+          string,
+          {
+            state: 'stopped' | 'starting' | 'running' | 'error';
+            pid: number | null;
+            port: number | null;
+            baseUrl: string | null;
+            error: string | null;
+          }
+        >,
+      ) => void,
     ): () => void;
   };
 }
