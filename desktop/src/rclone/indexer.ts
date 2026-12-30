@@ -16,8 +16,8 @@ import { detectDefaultRclonePath, type RcloneConfig } from './config';
 
 export { SUPPORTED_AUDIO_EXTENSIONS, fallbackMetadataFromPath, type FallbackTags };
 
-const INITIAL_RANGE_BYTES = 1024 * 1024; // 1 MB initial header read
-const EXPANDED_RANGE_BYTES = 4 * 1024 * 1024; // 4 MB fallback if large embedded art
+const INITIAL_RANGE_BYTES = 2 * 1024 * 1024; // 2 MB initial header read
+const EXPANDED_RANGE_BYTES = 8 * 1024 * 1024; // 8 MB fallback for large embedded art / trailing tags
 const INDEX_CONCURRENCY = 4;
 
 export interface CrawledAudioFile {
@@ -318,11 +318,13 @@ export async function parseAudioTrackWithRange(
     meta = null;
   }
 
-  // If artwork or duration is missing and the file is larger than our initial chunk, fetch up to 4 MB.
+  // If core tags, artwork, or duration are missing (e.g. large cover art before VORBIS_COMMENT), fetch up to 8 MB.
+  const hasCoreTags = Boolean(
+    meta?.common.album?.trim() && meta?.common.artist?.trim() && meta?.common.title?.trim(),
+  );
   const needsMore =
-    (!meta?.common.picture?.length || !meta?.format.duration) &&
-    effectiveTotalSize !== undefined &&
-    effectiveTotalSize > chunk.bytes.byteLength &&
+    (!meta || !hasCoreTags || !meta.common.picture?.length || !meta.format.duration) &&
+    (effectiveTotalSize === undefined || effectiveTotalSize > chunk.bytes.byteLength) &&
     chunk.bytes.byteLength < EXPANDED_RANGE_BYTES;
 
   if (needsMore) {
@@ -334,7 +336,8 @@ export async function parseAudioTrackWithRange(
         { mimeType, size: file.size ?? chunk.totalSize },
         { duration: true, skipCovers: false },
       );
-    } catch {
+    } catch (err) {
+      console.warn(`BitChord rclone indexer: expanded parseBuffer failed for ${file.relativePath}`, err);
       // Keep whatever partial metadata we already got.
     }
   }
@@ -372,13 +375,19 @@ export async function parseAudioTrackWithRange(
   }
 
   const artist = common?.artist?.trim() || common?.artists?.[0]?.trim() || fallback.artist;
-  const albumArtist = common?.albumArtist?.trim() || artist;
+  const albumArtist = common?.albumArtist?.trim() || common?.albumArtists?.[0]?.trim() || artist;
+  const taggedAlbum = common?.album?.trim();
+  if (!taggedAlbum && meta) {
+    console.info(
+      `BitChord rclone indexer: empty album tag for ${file.relativePath}, falling back to "${fallback.album}"`,
+    );
+  }
 
   return {
     id: existingId || stableTrackId(file.relativePath, sourceId),
     title: common?.title?.trim() || fallback.title,
     artist,
-    album: common?.album?.trim() || fallback.album,
+    album: taggedAlbum || fallback.album,
     albumArtist,
     trackNumber: common?.trackNumber ?? fallback.trackNumber,
     discNumber: common?.discNumber ?? null,

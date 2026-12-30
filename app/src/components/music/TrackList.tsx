@@ -35,7 +35,7 @@ interface TrackListProps {
 
 /* Track lists (report §3 album rows, §14 playlist rows). */
 
-const cell = 'flex h-full min-w-0 items-center';
+const cell = 'flex h-full min-w-0 items-center overflow-hidden';
 // 396 / 274 / 274 / 141 at 1440px (report §14).
 const playlistColumns = 'grid-cols-[minmax(0,36.5fr)_minmax(0,25.25fr)_minmax(0,25.25fr)_minmax(0,13fr)]';
 // Artist and album: playlists only, and not below 768px.
@@ -163,11 +163,16 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
           className={`flex min-w-0 flex-col ${dimmed} group-data-[unavailable=matching]/row:animate-matching motion-reduce:group-data-[unavailable=matching]/row:animate-none`}
         >
           <div className="flex min-w-0 items-center">
-            <span className="truncate type-body text-primary">{track.title}</span>
+            <span className="min-w-0 max-w-full truncate type-body text-primary" title={track.title}>
+              {track.title}
+            </span>
             {track.explicit && <ExplicitBadge />}
           </div>
           {variant === 'album' && track.artists.length > 0 && (
-            <div className="truncate type-callout">
+            <div
+              className="min-w-0 max-w-full truncate type-callout"
+              title={track.artists.map((a) => a.name).join(', ')}
+            >
               <Artists artists={track.artists} />
             </div>
           )}
@@ -176,12 +181,15 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
       {variant === 'playlist' && (
         <>
           <div className={`${secondary} ${dimmed}`}>
-            <span className="truncate type-body">
+            <span
+              className="min-w-0 max-w-full truncate type-body"
+              title={track.artists.map((a) => a.name).join(', ')}
+            >
               <Artists artists={track.artists} />
             </span>
           </div>
           <div className={`${tertiary} ${dimmed}`}>
-            <span className="truncate type-body">
+            <span className="min-w-0 max-w-full truncate type-body" title={track.album?.name}>
               {track.album &&
                 (albumHref(track.album.id) ? (
                   <PrefetchLink to={albumHref(track.album.id)!} className={link}>

@@ -156,14 +156,18 @@ export async function parseLocalAudioFile(
   }
 
   const artist = common?.artist?.trim() || common?.artists?.[0]?.trim() || fallback.artist;
-  const albumArtist = common?.albumArtist?.trim() || artist;
+  const albumArtist = common?.albumArtist?.trim() || common?.albumArtists?.[0]?.trim() || artist;
+  const taggedAlbum = common?.album?.trim();
+  if (!taggedAlbum && meta) {
+    console.info(`Breve local indexer: empty album tag for ${file.relativePath}, falling back to "${fallback.album}"`);
+  }
   const id = existingId || localTrackId(file.fullPath);
 
   return {
     id,
     title: common?.title?.trim() || fallback.title,
     artist,
-    album: common?.album?.trim() || fallback.album,
+    album: taggedAlbum || fallback.album,
     albumArtist,
     trackNumber: common?.trackNumber ?? fallback.trackNumber,
     discNumber: common?.discNumber ?? null,
