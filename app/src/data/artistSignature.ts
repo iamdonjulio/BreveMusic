@@ -2,7 +2,6 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { getBridge } from '@/extension/bridge';
 import { lyricsGet } from '@/lyrics/http';
 import { normalized } from './apple/artistPage';
 
@@ -201,29 +200,7 @@ export function useArtistSignature(artistName: string | undefined): ArtistSignat
   return query.data ?? null;
 }
 
-async function fetchSignatureBlob(url: string, format: string): Promise<Blob | null> {
-  const bridge = getBridge();
-  if (bridge) {
-    try {
-      const response = await bridge.call(
-        'lyrics.fetch',
-        { url, headers: { 'User-Agent': USER_AGENT } },
-        { timeoutMs: 15_000 },
-      );
-      if (response.status >= 200 && response.status < 300) {
-        if (response.bodyEncoding === 'base64') {
-          const bin = atob(response.body);
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          return new Blob([bytes], { type: format === 'svg' ? 'image/svg+xml' : 'image/png' });
-        }
-        return new Blob([response.body], { type: format === 'svg' ? 'image/svg+xml' : 'text/plain' });
-      }
-    } catch {
-      // Fall through to direct fetch when bridge isn't permitted or unavailable.
-    }
-  }
-
+async function fetchSignatureBlob(url: string, _format: string): Promise<Blob | null> {
   try {
     const response = await fetch(url, { referrerPolicy: 'no-referrer' });
     if (!response.ok) return null;

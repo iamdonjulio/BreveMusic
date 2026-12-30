@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useReducedMotion } from '@/data/spotify/canvas';
+import { useReducedMotion } from '@/lib/motionUtils';
 import { useUi } from '@/state/ui';
 
 /** Minimum resting height ratio for each of the 3 equalizer bars; matches Android `SearchPlayingBars`. */

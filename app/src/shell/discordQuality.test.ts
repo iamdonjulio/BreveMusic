@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { StreamStats } from '@/playback/youtube/engine';
+import type { StreamStats } from '@/playback/audioEngine';
 import { discordAudioQualityLine } from './discordQuality';
 
 type Figures = Pick<StreamStats, 'codec' | 'bitDepth' | 'sampleRateHz' | 'bitrateKbps' | 'channels'>;

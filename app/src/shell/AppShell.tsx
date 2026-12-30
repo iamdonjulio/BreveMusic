@@ -1,14 +1,8 @@
 ﻿import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { resumeSession } from '@/party/listenTogether';
-import { startPartySync } from '@/party/partySync';
-import { startConnect } from '@/connect/session';
 import { useDiscordPresence } from '@/playback/discordPresence';
-import { startHistoryReporting } from '@/playback/historyReporting';
-import { startLivePresence } from '@/playback/livePresence';
 import { Outlet, useNavigate } from 'react-router';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { config } from '@/config';
-import { useExtension } from '@/extension/useExtension';
 import { isMobileBrowser } from '@/lib/platform';
 import { useUi } from '@/state/ui';
 import { startConfigSync } from '@/desktopConfigSync';
@@ -48,22 +42,10 @@ export function AppShell() {
   const navigate = useNavigate();
   useKeyboardShortcuts();
   useDiscordPresence();
-  // Listen Together: pick a party back up after a reload, and keep the player in step with it.
-  useEffect(() => {
-    resumeSession();
-    return startPartySync();
-  }, []);
-  // Plays into the account's YouTube Music history (Settings › Share Listening Activity).
-  useEffect(() => startHistoryReporting(), []);
-  // Counts this tab in the "listening now" figure beside the phone and PC apps.
-  useEffect(() => startLivePresence(), []);
   // Desktop app: mirror settings into the user's Music folder config file.
   useEffect(() => startConfigSync(), []);
-  // Desktop app: BitChord Connect, phones running BitChord on this network.
-  useEffect(() => startConnect(), []);
   // Desktop app: persist & restore last played track + timestamp (local or YouTube account).
   useDesktopPlaybackSync(navigate);
-  const extension = useExtension();
   const bannerDismissed = useUi((s) => s.installBannerDismissed);
   const dismissBanner = useUi((s) => s.dismissInstallBanner);
   const fullScreen = useUi((s) => s.fullScreen);
@@ -114,19 +96,6 @@ export function AppShell() {
             Get the App
           </a>
         }
-      />
-    );
-  } else if (extension.state === 'missing' && !bannerDismissed) {
-    banner = (
-      <Banner
-        title="Play YouTube Music with the BitChord extension."
-        detail="Playback, YouTube Music sign-in, Spotify and Discord need the extension. Addons and lyrics work without it."
-        action={
-          <PrefetchLink className={bannerButtonClass} to="/extension">
-            Get the Extension
-          </PrefetchLink>
-        }
-        onDismiss={dismissBanner}
       />
     );
   }

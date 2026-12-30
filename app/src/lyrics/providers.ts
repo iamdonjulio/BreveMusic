@@ -1,6 +1,5 @@
 import { INSTRUMENTAL_NOTICE, line, lineAlignments, withInstrumentalGaps, wordsFromRuns, type LyricLine } from './model';
 import { decodeEntities, parseEnhancedLrc, parseLrc, parseProvider, parseTtml, plainLines, type Parsed } from './parse';
-import { findLyricsBrowseId, timedYoutubeLyrics } from './youtube';
 import { lyricsGet, urlWith } from './http';
 
 /**
@@ -251,55 +250,14 @@ function youtubeText(node: unknown): string {
   return '';
 }
 
-/** Timed lyrics from the Lyrics tab of the exact playing video. */
-export async function youtubeMusicLyrics(q: LyricsQuery): Promise<Parsed | null> {
-  if (!/^[A-Za-z0-9_-]{11}$/.test(q.videoId)) return null;
-  try {
-    const { getMusicClient, browseAsAndroidMusic } = await import('@/playback/youtube/innertube');
-    const yt = await getMusicClient();
-    // The web client is answered with the plain description shelf even when
-    // the track has timed lyrics; only the Android Music client gets the
-    // timedLyricsModel. Ask as the phone first, then fall back to the shelf.
-    try {
-      const watch = await yt.actions.execute('/next', { videoId: q.videoId, client: 'YTMUSIC', parse: false });
-      const browseId = findLyricsBrowseId(watch.data);
-      if (browseId) {
-        const timed = timedYoutubeLyrics(await browseAsAndroidMusic(yt, browseId));
-        if (timed) return fromLines(timed);
-      }
-    } catch {
-      // The shelf below is still worth asking for.
-    }
-    const shelf = await yt.music.getLyrics(q.videoId);
-    const text = shelf?.description?.toString().trim();
-    return text ? fromLines(plainLines(text)) : null;
-  } catch {
-    return null;
-  }
+/** YouTube Music lyrics removed. */
+export async function youtubeMusicLyrics(_q: LyricsQuery): Promise<Parsed | null> {
+  return null;
 }
 
-/** Timed captions for the exact playing video (Innertube.transcript). */
-export async function youtubeCaptions(q: LyricsQuery): Promise<Parsed | null> {
-  if (!/^[A-Za-z0-9_-]{11}$/.test(q.videoId)) return null;
-  try {
-    const { getMusicClient } = await import('@/playback/youtube/innertube');
-    const yt = await getMusicClient();
-    // get_transcript takes a tiny protobuf: field 1, length, the video id.
-    const id = new TextEncoder().encode(q.videoId);
-    const params = btoa(String.fromCharCode(10, id.length, ...id));
-    const response = await yt.actions.execute('/get_transcript', { params, client: 'YTMUSIC' });
-    const lines = [...objectsNamed(response.data, 'transcriptCueRenderer')]
-      .map((cue) => {
-        const start = Number(cue.startOffsetMs);
-        const text = youtubeText(cue.cue).replace(/^[\s♪]+|[\s♪]+$/g, '');
-        return Number.isFinite(start) && text ? line(start, text) : null;
-      })
-      .filter((l): l is LyricLine => !!l)
-      .sort((a, b) => a.timeMs - b.timeMs);
-    return fromLines(lines);
-  } catch {
-    return null;
-  }
+/** YouTube captions removed. */
+export async function youtubeCaptions(_q: LyricsQuery): Promise<Parsed | null> {
+  return null;
 }
 
 // ---- KuGou (KuGou.kt) ---------------------------------------------------------------------------

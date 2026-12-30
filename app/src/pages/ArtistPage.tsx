@@ -26,7 +26,7 @@ import { requestAppleAccess, useAppleArtistArt, useUngrantedAppleOrigins, type A
 import { selectArtistHeroSource } from '@/data/artistHeroSource';
 import { useAppleSettings } from '@/data/apple/motionArt';
 import { useArtistSignature, usePreparedSignatureSrc, type ArtistSignature } from '@/data/artistSignature';
-import { metered, useReducedMotion } from '@/data/spotify/canvas';
+import { metered, useReducedMotion } from '@/lib/motionUtils';
 import { albumQuery, playlistQuery, useArtist, useYouTubeReady } from '@/data/music/queries';
 import type { BrowseLink, MusicItem, Shelf, Track } from '@/data/music/types';
 import type { QueueSource } from '@/playback/queue/timeline';

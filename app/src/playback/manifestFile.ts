@@ -1,4 +1,4 @@
-import { proxied } from '@/addons/media';
+import { proxied } from '@/playback/audioEngine';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();

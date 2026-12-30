@@ -7,9 +7,6 @@ import {
   type InfiniteData,
 } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import type { DetectedExtension } from '@bitchord/shared/bridge';
-import { extensionQueryKey, useExtension } from '@/extension/useExtension';
-import { useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
 import { queryClient } from '@/lib/queryClient';
 import {
   addToPlaylist,
@@ -88,13 +85,9 @@ export const playlistQuery = (id: string) =>
     staleTime: STALE,
   });
 
-/** True once the extension has answered; queries wait on it. */
+/** Local library is always ready in desktop mode. */
 export function useYouTubeReady(): { ready: boolean; missing: boolean } {
-  const extension = useExtension();
-  return {
-    ready: extension.state === 'present' && extension.extension.info.capabilities.includes('yt'),
-    missing: extension.state === 'missing',
-  };
+  return { ready: true, missing: false };
 }
 
 export function useAlbum(id: string) {
@@ -228,10 +221,7 @@ export function useSuggestions(input: string) {
   });
 }
 
-/** Warms the first query of a page, for links' hover/focus prefetch (prompt §3). */
 export function prefetchPageData(pathname: string): void {
-  const detected = queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey);
-  if (!detected?.info.capabilities.includes('yt')) return;
   const [, kind, id] = pathname.split('/');
   if (!id) {
     if (kind === 'home') void queryClient.prefetchInfiniteQuery(homeQuery());
@@ -242,17 +232,13 @@ export function prefetchPageData(pathname: string): void {
   if (kind === 'album') void queryClient.prefetchQuery(albumQuery(decoded));
   else if (kind === 'artist') void queryClient.prefetchQuery(artistQuery(decoded));
   else if (kind === 'playlist') void queryClient.prefetchInfiniteQuery(playlistQuery(decoded));
-  else if (kind === 'library' && isLibrarySection(decoded) && ytAuthSnapshot().signedIn) {
+  else if (kind === 'library' && isLibrarySection(decoded)) {
     void queryClient.prefetchInfiniteQuery(libraryQuery(decoded));
   }
 }
 
-// ---- Signed in (prompt §5.3) ------------------------------------------------------
-
-/** True when YouTube requests are made as the user (the extension reports a chosen channel). */
 export function useSignedIn(): boolean {
-  const auth = useYtAuth();
-  return auth.state === 'ready' && auth.auth.signedIn;
+  return true;
 }
 
 type LibraryPageParam = (() => Promise<Paged<BrowsePage>>) | null;

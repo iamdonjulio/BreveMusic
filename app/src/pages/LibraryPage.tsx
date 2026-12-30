@@ -5,8 +5,7 @@ import { CircleLockup, SquareLockup, VideoLockup } from '@/components/music/Lock
 import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
 import { isLibrarySection, LIBRARY_SECTIONS } from '@/data/music/library';
-import { useLibrary, useSignedIn, useYouTubeReady } from '@/data/music/queries';
-import { useYtAuth } from '@/extension/useYtAuth';
+import { useLibrary, useYouTubeReady } from '@/data/music/queries';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
 import { seeAllGrid, seeAllTracks } from './pageStyles';
 
@@ -29,8 +28,6 @@ function useLoadMore(onVisible: (() => void) | null) {
 export default function LibraryPage() {
   const section = useParams().section ?? '';
   const { missing } = useYouTubeReady();
-  const auth = useYtAuth();
-  const signedIn = useSignedIn();
   const library = useLibrary(isLibrarySection(section) ? section : 'playlists');
   const loadMore = useLoadMore(
     library.hasNextPage && !library.isFetchingNextPage && !library.isFetchNextPageError
@@ -41,17 +38,6 @@ export default function LibraryPage() {
   if (!isLibrarySection(section)) return <Navigate to="/home" replace />;
   const title = LIBRARY_SECTIONS[section].title;
   if (missing) return <NeedsExtension what="your library" />;
-  if (auth.state === 'ready' && !signedIn) {
-    return (
-      <>
-        <PageHeader title={title} />
-        <EmptyState
-          title="Sign in to see your library"
-          detail="BitChord uses the YouTube Music account this browser is signed in to. Sign in on music.youtube.com, then come back."
-        />
-      </>
-    );
-  }
   if (library.isError && !library.data) return <LoadError error={library.error} onRetry={() => void library.refetch()} />;
   if (!library.data) return <PlainSkeleton />;
 

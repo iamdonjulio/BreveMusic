@@ -1,7 +1,12 @@
 import { create } from 'zustand';
-import { proxied } from '@/addons/media';
-import { addonStreamFor, isAddonKey, streamForKey, type ResolvedAddonStream } from '@/addons/resolve';
-import { isLossless } from '@/addons/format';
+import {
+  addonStreamFor,
+  isAddonKey,
+  isLossless,
+  proxied,
+  streamForKey,
+  type ResolvedAddonStream,
+} from '@/playback/audioEngine';
 import { fetchTrackLinks } from '@/data/music/api';
 import type { Track } from '@/data/music/types';
 import { desktop } from '@/desktop';
@@ -13,7 +18,6 @@ import { fetchTrackAudio } from '@/playback/automix/fetchAudio';
 import { fetchManifestAudio } from '@/playback/manifestFile';
 import { downloadAnimatedSongArt, type DownloadedAnimatedArt } from '@/playback/animatedArtDownload';
 import { fetchTrackCover, tagAudioFile } from '@/playback/mediaTagger';
-import { premiumRouteActive } from '@/playback/youtube/premium';
 import { trackLog } from '@/playback/trackLog';
 import {
   hasLocalDownload,
@@ -685,7 +689,7 @@ export async function downloadTrack(track: Track, options?: DownloadTrackOptions
       if (quality === 'lossless') trackLog.i('download: no lossless copy; saving YouTube M4A', id);
       const audio = await fetchTrackAudio(id, abort.signal, {
         maxBytes: Number.POSITIVE_INFINITY,
-        premium: premiumRouteActive(),
+        premium: false,
         preferM4a: true,
         allowLocal: false,
         maxBitrate: quality === 'standard' ? STANDARD_MAX_BITRATE : undefined,

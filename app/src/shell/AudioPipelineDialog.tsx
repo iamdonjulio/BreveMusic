@@ -1,7 +1,6 @@
 import { AudioLines, Cpu, FileText, SlidersHorizontal, Volume2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useUpgrades } from '@/addons/upgrade';
 import { config } from '@/config';
 import { desktop } from '@/desktop';
 import { getAudioPipelineRuntime, usePlayer } from '@/state/player';
@@ -225,7 +224,7 @@ function AudioPipelineModal() {
   const automixBars = usePlayer((s) => s.automixBars);
   const mixing = usePlayer((s) => s.mixing);
   const exclusiveActive = usePlayer((s) => Boolean(s.exclusiveState?.active));
-  const upgrading = useUpgrades((s) => !!nowPlaying && s.upgrading.includes(nowPlaying.videoId));
+  const upgrading = false;
 
   const [runtime, setRuntime] = useState(() => getAudioPipelineRuntime());
 

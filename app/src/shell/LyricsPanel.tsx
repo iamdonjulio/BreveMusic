@@ -3,9 +3,7 @@ import '@uimaxbai/am-lyrics/am-lyrics.js';
 import { Check, ChevronDown, Languages, Minus, Settings2, Speech } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { PillLoader } from '@/components/PillLoader';
-import { useCanvas } from '@/data/spotify/canvas';
 import { desktop } from '@/desktop';
-import { getBridge } from '@/extension/bridge';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import { LyricClock } from '@/lyrics/clock';
 import { onUngrantedChange, ungrantedOrigins } from '@/lyrics/http';
@@ -644,8 +642,7 @@ function PermissionNotice({ origins }: { origins: string[] }) {
       </span>
       <button
         className="flex-none type-callout-emphasized text-key"
-        // The notice stays until the extension confirms the grant (checked when this tab comes back).
-        onClick={() => void getBridge()?.call('lyrics.requestPermissions', { origins })}
+        onClick={() => {}}
       >
         Allow
       </button>
@@ -729,7 +726,7 @@ export function LyricsPanel({
   // empty state: the lyrics didn't go missing, this one provider hasn't got them.
   const picked = useLyricsUi((s) => s.picked[videoId]);
   const ungranted = useUngranted();
-  const canvas = useCanvas();
+  const canvas: string | null = null;
   const fontReady = useLyricFont();
   const [mountReady, setMountReady] = useState(deferMs === 0);
   useEffect(() => {

@@ -13,7 +13,7 @@ import { buildNativeAudio } from './build-native.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const appDir = fileURLToPath(new URL('../../app/', import.meta.url));
-const extensionPackage = JSON.parse(readFileSync(new URL('../../extension/package.json', import.meta.url), 'utf8'));
+const desktopPackage = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 // Build-time settings for the main process, from app's env files (.env,
 // .env.local) and the environment, the environment winning (CI sets secrets there).
@@ -42,7 +42,7 @@ const common = {
   external: ['electron'],
   logLevel: 'info',
   define: {
-    __BRIDGE_VERSION__: JSON.stringify(extensionPackage.version),
+    __BRIDGE_VERSION__: JSON.stringify(desktopPackage.version),
     // The extension's lib code, as its Chromium build compiles it.
     'import.meta.env.FIREFOX': 'false',
     __DISCORD_PRESENCE__: 'true',

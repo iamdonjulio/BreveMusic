@@ -3,8 +3,6 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom';
 import { config } from '@/config';
 import { LiquidSwitch } from '@/components/LiquidSwitch';
-import { getBridge } from '@/extension/bridge';
-import { LYRIC_EXTENSION_ORIGINS as EXTENSION_ORIGINS } from '@/lyrics/http';
 import { useLyricsSettings } from '@/lyrics/settings';
 import { sourceById } from '@/lyrics/sources';
 import { useUi } from '@/state/ui';
@@ -22,7 +20,6 @@ const moveButton =
  */
 export function LyricsSettings({ onClose }: { onClose: () => void }) {
   const { order, disabled, setEnabled, move, reset } = useLyricsSettings();
-  const [granted, setGranted] = useState<string[] | null>(null);
   const [closing, setClosing] = useState(false);
   const closingRef = useRef(false);
   const backdropRef = useRef<HTMLDivElement>(null);
@@ -86,13 +83,6 @@ export function LyricsSettings({ onClose }: { onClose: () => void }) {
   }, []);
 
   useEffect(() => {
-    const check = () =>
-      void getBridge()
-        ?.call('lyrics.permissions', { origins: EXTENSION_ORIGINS })
-        .then((r) => setGranted(r.granted))
-        .catch(() => setGranted(null));
-    check();
-    window.addEventListener('focus', check);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopImmediatePropagation();
@@ -101,12 +91,9 @@ export function LyricsSettings({ onClose }: { onClose: () => void }) {
     };
     window.addEventListener('keydown', onKey, true);
     return () => {
-      window.removeEventListener('focus', check);
       window.removeEventListener('keydown', onKey, true);
     };
   }, [requestClose]);
-
-  const missing = granted ? EXTENSION_ORIGINS.filter((o) => !granted.includes(o)) : [];
 
   return createPortal(
     <div
@@ -176,29 +163,6 @@ export function LyricsSettings({ onClose }: { onClose: () => void }) {
             })}
           </ol>
 
-          {/* The desktop app reaches every provider itself. */}
-          {!config.desktop && (
-            <>
-              <h3 className={section}>Extension access</h3>
-              {granted === null ? (
-                <p className={note}>KuGou and Genius need the BitChord extension.</p>
-              ) : missing.length ? (
-                <div className={`${group} flex items-center justify-between gap-3 px-4 py-3`}>
-                  <p className="min-w-0 type-callout text-secondary">
-                    KuGou and Genius don’t let web pages ask them directly. Allow the extension to, once.
-                  </p>
-                  <button
-                    className="flex-none rounded-pill bg-key px-3.5 py-1.5 type-callout-emphasized text-white"
-                    onClick={() => void getBridge()?.call('lyrics.requestPermissions', { origins: missing })}
-                  >
-                    Allow
-                  </button>
-                </div>
-              ) : (
-                <p className={note}>All providers are reachable.</p>
-              )}
-            </>
-          )}
           <div className="mt-4 flex justify-end">
             <button
               className="rounded-pill px-3 py-1.5 type-callout-emphasized text-key transition-colors hover:bg-quinary"

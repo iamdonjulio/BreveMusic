@@ -1,8 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
-import { useEffect } from 'react';
 import { useSearchParams } from 'react-router';
-import { searchAddons } from '@/addons/resolve';
-import { addonName, ensureAddonsLoaded, useAddons } from '@/addons/store';
 import { TrackList } from '@/components/music/TrackList';
 import { config } from '@/config';
 import type { Track } from '@/data/music/types';
@@ -182,89 +178,20 @@ function Landing() {
   return <CategoryTiles groups={categories.data.map((g) => ({ ...g, title: g.title || 'Browse Categories' }))} />;
 }
 
-/**
- * The enabled addons' rows for [query], played as they are (the phone's Addons
- * search). Each addon's rows in its own order, addons in theirs.
- */
-function AddonResults({ query }: { query: string }) {
-  const results = useQuery({
-    queryKey: ['addons', 'search', query],
-    queryFn: () => searchAddons(query),
-    staleTime: 5 * 60_000,
-  });
-  if (results.isError) return <LoadError error={results.error} onRetry={() => void results.refetch()} />;
-  if (!results.data) return <ResultsSkeleton />;
-  if (!results.data.length) {
-    return <EmptyState title="No Results" detail={`None of your addons has anything for “${query}”.`} />;
-  }
-  const tracks: Track[] = results.data.map(({ key, row, source }) => ({
-    videoId: key,
-    title: row.title,
-    artists: row.artist ? [{ name: row.artist, id: null }] : [{ name: addonName(source), id: null }],
-    album: row.album ? { name: row.album, id: null } : null,
-    durationSec: row.durationSec,
-    explicit: false,
-    thumbnail: row.artwork,
-    index: null,
-    plays: [addonName(source), row.isHiRes ? 'Hi-Res' : row.audioQuality].filter(Boolean).join(' · ') || null,
-  }));
-  return (
-    <section aria-label="Addon results" className="mt-3">
-      <TrackList tracks={tracks} variant="playlist" source={{ title: `Addons: ${query}`, type: 'search' }} />
-    </section>
-  );
-}
-
-const scopeButton =
-  'rounded-[7px] px-3 py-[3px] type-callout-emphasized text-secondary aria-pressed:bg-segmented-selected aria-pressed:text-primary aria-pressed:shadow-[0_1px_3px_rgb(0_0_0/0.12)]';
-
-/** YouTube Music or your addons, under the field (the phone's search source chips). Desktop, with an addon on. */
-function ScopePicker({ scope, onChange }: { scope: 'music' | 'addons'; onChange: (scope: 'music' | 'addons') => void }) {
-  const anyAddon = useAddons((s) => s.sources.some((x) => x.enabled));
-  useEffect(() => void ensureAddonsLoaded(), []);
-  if (!config.desktop || !anyAddon) return null;
-  return (
-    <div className="mx-(--body-gutter) mt-1 flex">
-      <div className="inline-flex gap-0.5 rounded-[9px] bg-segmented p-0.5" role="group" aria-label="Search in">
-        <button className={scopeButton} aria-pressed={scope === 'music'} onClick={() => onChange('music')}>
-          YouTube Music
-        </button>
-        <button className={scopeButton} aria-pressed={scope === 'addons'} onClick={() => onChange('addons')}>
-          Addons
-        </button>
-      </div>
-    </div>
-  );
-}
-
 /** Search (report §6): a sticky bar with the field, then categories or grouped results. */
 export default function SearchPage() {
   const { missing } = useYouTubeReady();
   const [params, setParams] = useSearchParams();
   const query = params.get('q') ?? '';
-  const scope = config.desktop && params.get('in') === 'addons' ? 'addons' : 'music';
-  const setSearch = (q: string, nextScope = scope) =>
-    setParams({ ...(q ? { q } : {}), ...(nextScope === 'addons' ? { in: 'addons' } : {}) });
+  const setSearch = (q: string) => setParams(q ? { q } : {});
 
   return (
     <>
-      {/*
-        The sticky scope bar holding the field (report §6: 62px, padding 12px 0). Its glass sits on
-        a layer behind it, not on the bar: an element with a backdrop-filter is a backdrop root, so
-        the suggestions inside it could only blur the bar itself and showed the page underneath unblurred.
-      */}
       <div className="sticky top-0 z-[calc(var(--z-default)+5)] flex justify-center px-(--body-gutter) py-3 before:absolute before:inset-0 before:-z-1 before:bg-header-material before:[backdrop-filter:saturate(180%)_blur(20px)]">
         <SearchField initial={query} onSearch={(q) => setSearch(q)} />
       </div>
-      <ScopePicker scope={scope} onChange={(next) => setSearch(query, next)} />
-      {scope === 'addons' ? (
-        query ? (
-          <AddonResults query={query} />
-        ) : (
-          <EmptyState title="Search Your Addons" detail="Songs straight from your addons, in the quality they offer." />
-        )
-      ) : missing ? (
-        <NeedsExtension what="and search YouTube Music" />
+      {missing ? (
+        <NeedsExtension what="and search" />
       ) : query ? (
         <Results query={query} />
       ) : (

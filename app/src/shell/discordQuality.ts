@@ -1,4 +1,4 @@
-import type { StreamStats } from '@/playback/youtube/engine';
+import type { StreamStats } from '@/playback/audioEngine';
 import { formatChannels, formatSampleRate } from '@/shell/audioPipeline';
 import { qualityOf } from '@/shell/quality';
 

@@ -14,7 +14,6 @@ import {
   useExclusiveSupported,
   useSetDesktopSettings,
 } from '@/desktop';
-import { useParty } from '@/party/listenTogether';
 import { AUTOMIX_BARS } from '@/playback/automix/choices';
 import { useTurnOnAutomix } from '@/shell/AutomixWarning';
 import { BitPerfectMark } from '@/shell/QualityBadge';
@@ -108,9 +107,7 @@ export default function PlaybackSettingsPage() {
     devices: devices.data ?? [],
   });
 
-  // In a Listen Together party every track change is a straight cut (state/player.ts, syncPartyMixing).
-  const inParty = useParty((state) => !!state.code);
-  const mixingHeld = mixerBypassed || inParty;
+  const mixingHeld = mixerBypassed;
   // Automix overrides the crossfade length, so that row greys out while it is on.
   const crossfadeHeld = mixingHeld || automix;
 
@@ -140,8 +137,6 @@ export default function PlaybackSettingsPage() {
               <span>Crossfade</span>
               {mixerBypassed ? (
                 <span className={settingsUi.rowDetail}>Unavailable while Bit-Perfect DAC output is active</span>
-              ) : inParty ? (
-                <span className={settingsUi.rowDetail}>Off during a Listen Together party, so everyone changes track together</span>
               ) : (
                 automix && <span className={settingsUi.rowDetail}>Not used while Automix is on</span>
               )}
@@ -172,10 +167,8 @@ export default function PlaybackSettingsPage() {
               </span>
               <span className={settingsUi.rowText}>
                 <span>Blend Length</span>
-                {mixerBypassed ? (
+                {mixerBypassed && (
                   <span className={settingsUi.rowDetail}>Resumes automatically when switching back to OS mixer</span>
-                ) : (
-                  inParty && <span className={settingsUi.rowDetail}>Resumes when you leave the party</span>
                 )}
               </span>
               <Select

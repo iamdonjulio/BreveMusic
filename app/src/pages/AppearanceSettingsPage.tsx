@@ -9,7 +9,6 @@ import {
   normalizeSignatureApiUrl,
   useArtistSignatureSettings,
 } from '@/data/artistSignature';
-import { useExtension } from '@/extension/useExtension';
 import { queryClient } from '@/lib/queryClient';
 import { useLyricsSettings } from '@/lyrics/settings';
 import { AppleMusicToggles, LyricSourcesAccess, Toggle } from './IntegrationSettings';
@@ -182,8 +181,7 @@ function ArtistSignatureSettings() {
 
 /** Appearance: theme, artwork and lyric sources. */
 export default function AppearanceSettingsPage() {
-  const extension = useExtension();
-  const present = extension.state === 'present';
+  const present = true;
   const [lyrics, setLyrics] = useState(false);
   const theme = useUi((s) => s.theme);
   const setTheme = useUi((s) => s.setTheme);

@@ -1,6 +1,5 @@
-import { proxied } from '@/addons/media';
+import { proxied } from '@/playback/audioEngine';
 import { fetchAlbumMotion, fetchTrackMotion } from '@/data/apple/motionArt';
-import { fetchCanvas } from '@/data/spotify/api';
 import type { Track } from '@/data/music/types';
 
 export interface DownloadedAnimatedArt {
@@ -219,21 +218,5 @@ export async function downloadAnimatedSongArt(
     }
   }
 
-  if (!signal?.aborted && track.title.trim()) {
-    const canvasUrl = await fetchCanvas({
-      videoId: track.videoId,
-      title: track.title,
-      artist,
-      durationSec: track.durationSec ?? 0,
-    }).catch(() => null);
-    if (canvasUrl && !signal?.aborted) {
-      try {
-        const bytes = await fetchUrlBytes(canvasUrl, signal);
-        if (bytes.byteLength > 0) return { bytes, ext: 'mp4' };
-      } catch {
-        return null;
-      }
-    }
-  }
   return null;
 }

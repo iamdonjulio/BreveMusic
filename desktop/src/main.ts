@@ -1,17 +1,8 @@
-// First: the `browser` global the extension's lib code expects.
-import { chromeUserAgent, EXTENSION_ORIGIN, extensionStorage, setTabsHost } from './browserShim';
-
-import { app, BrowserWindow, ipcMain, net, protocol, session } from 'electron';
+import { app, BrowserWindow, ipcMain, net, protocol } from 'electron';
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { errorResponse, isBridgeRequest, type BridgeEvent, type Capability } from '@bitchord/shared/bridge';
-import { handleAddonRequest, isAddonRequest, mediaScheme, serveAddonMedia } from './addons';
-import * as discord from '../../extension/lib/discord';
-import { createCookieWatcher, createDispatcher } from '../../extension/lib/dispatch';
-import { LYRIC_ORIGINS } from '../../extension/lib/lyricHosts';
-import { installRules } from '../../extension/lib/rules';
-import { installEngine, type RequestContext } from './dnr';
+import { errorResponse, isBridgeRequest } from '@bitchord/shared/bridge';
 import { releaseMemoryWhileHidden } from './memory';
 import { attachTrayWindow, closeToTray, flushDesktopSettings, onSessionEnd, resolveTrayRpc, settingsNow, setUpTray, updateTrayPlayback } from './tray';
 import { setUpThumbar, type ThumbarController } from './thumbar';
@@ -34,7 +25,6 @@ import {
   startExclusivePlayback,
   stopExclusivePlayback,
 } from './exclusiveAudio';
-import { serveConnect } from './connect/ipc';
 import { serveUpdates } from './updates';
 
 
@@ -63,8 +53,6 @@ protocol.registerSchemesAsPrivileged([
     scheme: APP_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true },
   },
-  // Addon audio, fetched without an Origin (addons.ts).
-  mediaScheme,
   {
     scheme: COVER_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
@@ -78,9 +66,6 @@ protocol.registerSchemesAsPrivileged([
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
   },
 ]);
-
-// Sites see Chrome; Google's sign-in windows keep Electron's own agent (windows.ts).
-app.userAgentFallback = chromeUserAgent();
 
 // A music player works while it's behind other windows or in the tray. Left
 // to itself, Chromium treats a window that isn't in front as backgrounded and
@@ -130,88 +115,6 @@ function originOf(url: string | undefined): string | null {
   }
 }
 
-/** BitChord's Listen Together and presence API, on whichever server the user picked. */
-const PARTY_PATH = /^\/(api\/(time|parties|presence|stats\/live)|ws\/parties)(\/|$)/;
-
-function isPartyRequest(request: RequestContext): boolean {
-  if (request.own || request.initiator !== appHost()) return false;
-  try {
-    return PARTY_PATH.test(new URL(request.url).pathname);
-  } catch {
-    return false;
-  }
-}
-
-const LYRIC_HOSTS = new Set<string>(LYRIC_ORIGINS);
-
-/**
- * The page asking a lyric provider directly. Some answer only the origins they
- * list (BetterLyrics, PaxSenix), so from app:// they'd fail CORS and fall back
- * to the bridge, with an error in the console each time; their replies get
- * `Access-Control-Allow-Origin: *` instead. The requests carry no cookies.
- */
-function isLyricRequest(request: RequestContext): boolean {
-  if (request.own || request.initiator !== appHost()) return false;
-  try {
-    return LYRIC_HOSTS.has(new URL(request.url).origin);
-  } catch {
-    return false;
-  }
-}
-
-function deleteHeader(headers: Record<string, unknown>, name: string): void {
-  for (const key of Object.keys(headers)) if (key.toLowerCase() === name) delete headers[key];
-}
-
-function installHeaderRules(): void {
-  installEngine(session.defaultSession, {
-    isAppContents: (id) => id !== undefined && mainWindow !== null && !mainWindow.isDestroyed() && mainWindow.webContents.id === id,
-    appHost,
-    // The party server accepts the browser origins it lists and native
-    // clients, which send no Origin. The desktop app is the latter, as the
-    // Android app is; its replies then get the CORS headers the page needs.
-    extraRequestHeaders(request, headers) {
-      if (isPartyRequest(request)) deleteHeader(headers, 'origin');
-    },
-    extraResponseHeaders(request, headers) {
-      if (isLyricRequest(request)) {
-        deleteHeader(headers, 'access-control-allow-origin');
-        headers['Access-Control-Allow-Origin'] = ['*'];
-        return;
-      }
-      if (!isPartyRequest(request) || request.resourceType === 'webSocket') return;
-      deleteHeader(headers, 'access-control-allow-origin');
-      headers['Access-Control-Allow-Origin'] = ['*'];
-      headers['Access-Control-Allow-Methods'] = ['GET, POST, OPTIONS'];
-      headers['Access-Control-Allow-Headers'] = ['Content-Type, Authorization'];
-    },
-  });
-  void installRules([APP_ORIGIN, DEV_ORIGIN]);
-}
-
-// ---- The bridge ------------------------------------------------------------------
-
-const CAPABILITIES: Capability[] = [
-  'yt',
-  'yt.auth',
-  'yt.stats',
-  'addon',
-  'lyrics',
-  'spotify',
-  ...(discord.AVAILABLE ? (['discord'] as const) : []),
-];
-
-function broadcast(event: BridgeEvent): void {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('bitchord-bridge:event', event);
-}
-
-const dispatch = createDispatcher({
-  version: __BRIDGE_VERSION__,
-  browser: 'chromium',
-  capabilities: CAPABILITIES,
-  broadcast,
-});
-
 /** Only the app's own page, at its own origin, talks to the bridge. */
 function fromPage(event: { sender: Electron.WebContents; senderFrame?: Electron.WebFrameMain | null }): boolean {
   if (!mainWindow || event.sender !== mainWindow.webContents) return false;
@@ -222,33 +125,7 @@ function serveBridge(): void {
   ipcMain.handle('bitchord-bridge:call', async (event, message: unknown) => {
     if (!isBridgeRequest(message)) return null;
     if (!fromPage(event)) return errorResponse(message.id, 'forbidden', 'Only the BitChord page may use the bridge.');
-    return (isAddonRequest(message) ? handleAddonRequest(message) : dispatch(message)).catch((error: unknown) => errorResponse(message.id, 'internal', String(error)));
-  });
-
-  const onCookie = createCookieWatcher(broadcast);
-  browser.cookies.onChanged.addListener(({ cookie }) => onCookie(cookie));
-
-  discord.onDiscordState((data) => broadcast({ event: 'discord.state', data }));
-  extensionStorage().onChanged((changes) => {
-    if (!Object.keys(changes).some((key) => key.startsWith('discord.'))) return;
-    void discord.discordState().then((data) => broadcast({ event: 'discord.state', data }));
-  });
-
-  setTabsHost({
-    async open(url) {
-      return openBrowserWindow(url, mainWindow).webContents.id;
-    },
-    list: browserWindows,
-    close: closeBrowserWindow,
-    async openExtensionPage(path) {
-      // The extension's connect page asks for discord.com and then reads the
-      // session; a desktop app has nothing to ask, so it goes straight on.
-      if (path.startsWith('/discord.html')) {
-        discord.connectFromTab(() => {}).catch((error: unknown) => console.warn('BitChord: connecting Discord failed', error));
-        return;
-      }
-      console.warn(`BitChord: no desktop page for ${EXTENSION_ORIGIN}${path}`);
-    },
+    return errorResponse(message.id, 'unsupported', 'Legacy extension bridge is disabled.');
   });
 }
 
@@ -325,7 +202,6 @@ function createMainWindow(): void {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
-    discord.allPagesClosed();
     // Sign-in windows don't outlive the player (macOS keeps the app itself running).
     for (const { id } of browserWindows()) closeBrowserWindow(id);
   });
@@ -384,15 +260,11 @@ app.whenReady().then(async () => {
     console.error('BitChord: failed creating app folders', error);
   }
   serveRenderer();
-  serveAddonMedia(PAGE_ORIGIN);
   serveDownloadedCovers();
   protocol.handle(LOCAL_SCHEME, (request) => handleLocalAudioRequest(request));
   protocol.handle(THUMB_SCHEME, (request) => handleLocalThumbRequest(request));
-  installHeaderRules();
   serveBridge();
   await serveDesktopSettings();
-  // BitChord Connect: phones running BitChord on this network (connect/manager.ts).
-  serveConnect(() => mainWindow, fromPage);
   // Software updates from TeamBitChord/BitChord-PC's releases (updates.ts).
   serveUpdates(() => mainWindow, fromPage);
 
@@ -526,7 +398,6 @@ app.on('before-quit', () => {
   disposeExclusiveSync();
   thumbar?.dispose();
   playbackFlush();
-  extensionStorage().flush();
   flushDesktopSettings();
   configFlush();
 });

@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
-import { requestHostAccess, useHostAccess } from '@/extension/useHostAccess';
 import { lyricsGet, onGranted, onUngrantedChange, ungrantedOrigins, urlWith } from '@/lyrics/http';
 import { queryClient } from '@/lib/queryClient';
 import { HERO_BANNER_MIN_ASPECT } from '../artistHeroSource';
@@ -113,14 +112,12 @@ export function useUngrantedAppleOrigins(): string[] {
     .filter(Boolean);
 }
 
-/** Opens the extension's permission page for both Apple hosts. */
-export function requestAppleAccess(): void {
-  requestHostAccess(APPLE_ORIGINS);
-}
+/** Host access is always available in desktop mode. */
+export function requestAppleAccess(): void {}
 
-/** Whether the extension may reach both Apple hosts, for Settings. No Apple Music account is involved. */
+/** Host access status for Settings. */
 export function useAppleAccess() {
-  return useHostAccess(APPLE_ORIGINS);
+  return { access: 'granted' as const, request: () => {} };
 }
 
 /**

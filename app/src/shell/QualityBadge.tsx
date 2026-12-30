@@ -1,5 +1,4 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
-import { useUpgrades } from '@/addons/upgrade';
 import { getCachedExclusiveCapabilities } from '@/desktop';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
@@ -266,7 +265,7 @@ export function QualityBadge({
   const mixing = usePlayer((s) => (preserveDuringMix ? false : s.mixing));
   const exclusive = usePlayer((s) => s.exclusiveState);
   const bitPerfect = !mixing && Boolean(exclusive?.active);
-  const upgrading = useUpgrades((s) => !!videoId && s.upgrading.includes(videoId));
+  const upgrading = false;
   const quality = mixing ? null : qualityOf(stream, upgrading);
 
   const [animateBitPerfectEntry, setAnimateBitPerfectEntry] = useState(() => {

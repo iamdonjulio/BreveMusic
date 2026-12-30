@@ -1,7 +1,5 @@
-import type { DetectedExtension } from '@bitchord/shared/bridge';
 import { create } from 'zustand';
 import type { Track } from '@/data/music/types';
-import { extensionQueryKey } from '@/extension/useExtension';
 import { artworkAtPixels } from '@/lib/artwork';
 import { queryClient } from '@/lib/queryClient';
 import { extendStation } from '@/playback/queue/builder';
@@ -22,8 +20,15 @@ import {
   type QueueSource,
 } from '@/playback/queue/timeline';
 import { pickNextPrefetchEntry, PREFETCH_GRACE_MS } from '@/playback/queue/prefetch';
-import { summary } from '@/addons/format';
-import type { ResolvedAddonStream } from '@/addons/resolve';
+import {
+  summary,
+  YouTubeEngine,
+  type LoadedTrack,
+  type ResolvedAddonStream,
+  type SourceMergeResult,
+  type StreamStats,
+  type TrackMeta,
+} from '@/playback/audioEngine';
 import { desktop, exclusiveDevicesKey, getCachedDesktopSettings, isBitPerfectEligibleDevice, type ExclusiveAudioState } from '@/desktop';
 import { getExclusiveFallbackReason } from '@/playback/exclusiveTransport';
 import { toast } from '@/state/toast';
@@ -31,7 +36,6 @@ import { equalPowerCrossfade } from '@/playback/equalPowerFade';
 import { hasLocalDownload } from '@/playback/downloadedStore';
 import { useKaraoke } from '@/playback/karaoke/store';
 import { trackLog } from '@/playback/trackLog';
-import type { LoadedTrack, SourceMergeResult, StreamStats, TrackMeta, YouTubeEngine } from '@/playback/youtube/engine';
 import type { AutomixGraph, AutoDJSnapshot } from '@/playback/automix';
 import { audioState, trace } from '@/playback/automix/engine/trace';
 
@@ -367,9 +371,6 @@ export function getMixProgress(): number | null {
 
 function getDecks(): Promise<Deck[]> {
   decksPromise ??= (async () => {
-    // Shaka, YouTube.js and googlevideo are the heavy part of the app; they
-    // load on the first play, not with the page (prompt §3).
-    const { YouTubeEngine } = await import('@/playback/youtube/engine');
     decks = [0, 1].map((n) => {
       const audio = new Audio();
       audio.preload = 'auto';
@@ -698,8 +699,7 @@ function syncAutomix() {
 }
 
 function extensionReady(): boolean {
-  const detected = queryClient.getQueryData<DetectedExtension | null>(extensionQueryKey);
-  return !!detected?.info.capabilities.includes('yt');
+  return true;
 }
 
 const artistNames = (track: Track) => track.artists.map((a) => a.name).join(', ');
@@ -1562,13 +1562,7 @@ function afterTrackStarted() {
   scheduleNextPrefetch();
 }
 
-/** Asks the addons about the next track ahead of time, so it starts without waiting on their search. */
-function warmNextAddonSearch() {
-  const { queue, index } = usePlayer.getState();
-  const next = queue[index + 1]?.track;
-  if (!next || !next.title) return;
-  void import('@/addons/resolve').then(({ warmAddonSearch }) => warmAddonSearch(metaOf(next)));
-}
+function warmNextAddonSearch() {}
 
 function clearPrefetchTimer() {
   if (nextPrefetchTimer !== null) {
@@ -2335,12 +2329,7 @@ function applyTrack(track: LoadedTrack, from?: Track, aliasVideoIds?: string[]) 
   followVideo();
 }
 
-/** A music video's picture follows the deck in front (playback/youtube/videoDeck.ts, loaded with the engine). */
-function followVideo() {
-  const deck = decks?.[active];
-  if (!deck) return;
-  void import('@/playback/youtube/videoDeck').then((m) => m.followVideo(deck.engine, deck.audio));
-}
+function followVideo() {}
 
 const endedListeners = new Set<() => void>();
 /** Called when the track in front plays to its end, before the queue moves on; a repeat-one loop included. */

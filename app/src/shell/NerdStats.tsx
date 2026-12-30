@@ -1,7 +1,5 @@
 import { useEffect, useReducer, useState } from 'react';
-import { useUpgrades } from '@/addons/upgrade';
 import { getCachedExclusiveCapabilities, useDesktopSettings } from '@/desktop';
-import { useParty } from '@/party/listenTogether';
 import type { AutoDJSnapshot } from '@/playback/automix';
 import type { analyzer as Analyzer } from '@/playback/automix/analysis/analyzer';
 import type { NowPlaying } from '@/state/player';
@@ -19,7 +17,7 @@ export function NerdStats() {
   const exclusive = usePlayer((s) => s.exclusiveState);
   const desktopSettings = useDesktopSettings();
   const bitPerfectPref = Boolean(desktopSettings.data?.bitPerfectAudio);
-  const upgrading = useUpgrades((s) => !!nowPlaying && s.upgrading.includes(nowPlaying.videoId));
+  const upgrading = false;
   if (!show || !nowPlaying) return null;
   const stream = describeStream(nowPlaying);
   const caps = getCachedExclusiveCapabilities();
@@ -69,7 +67,7 @@ export function describeStream(np: NowPlaying): string | null {
 function AutomixLine({ videoId }: { videoId: string }) {
   const state = usePlayer((s) => s.automixState);
   const nextInQueue = usePlayer((s) => s.queue[s.index + 1]?.track.videoId ?? null);
-  const inParty = useParty((s) => !!s.code);
+  const inParty = false;
   const analyzer = useAnalyzer();
 
   let text: string;

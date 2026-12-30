@@ -1,5 +1,4 @@
-import { isDolbyAtmos, isLossless } from '@/addons/format';
-import type { StreamStats } from '@/playback/youtube/engine';
+import { isDolbyAtmos, isLossless, type StreamStats } from '@/playback/audioEngine';
 
 /** Past CD quality, the line Tidal, Qobuz and Apple Music draw (NerdStats.Snapshot.isHiRes). */
 const HI_RES_BITS = 16;

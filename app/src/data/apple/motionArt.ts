@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { metered, useReducedMotion } from '@/data/spotify/canvas';
+import { metered, useReducedMotion } from '@/lib/motionUtils';
 import { desktop } from '@/desktop';
 import { lyricsGet, onGranted, urlWith } from '@/lyrics/http';
 import { queryClient } from '@/lib/queryClient';

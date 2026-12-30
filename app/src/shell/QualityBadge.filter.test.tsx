@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { StreamStats } from '@/playback/youtube/engine';
+import type { StreamStats } from '@/playback/audioEngine';
 
 const mockState = vi.hoisted(() => ({ upgrading: [] as string[], bitPerfectAudio: false }));
 

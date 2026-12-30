@@ -1,4 +1,4 @@
-import { proxied } from '@/addons/media';
+import { proxied } from '@/playback/audioEngine';
 import { highestArtwork } from '@/lib/artwork';
 
 export interface MediaTagMetadata {

@@ -48,11 +48,8 @@ import {
   useSignedIn,
 } from '@/data/music/queries';
 import type { Track } from '@/data/music/types';
-import { ensureAddonsLoaded, useAddons } from '@/addons/store';
-import { useUpgrades } from '@/addons/upgrade';
 import { config } from '@/config';
 import { getDesktopLogHeading } from '@/desktop';
-import { useParty } from '@/party/listenTogether';
 import {
   cancelDownload,
   clearDownloadFailure,
@@ -432,13 +429,11 @@ function QuickActionsGroup({ track, signedIn, nowPlaying }: { track: Track; sign
 function NowPlayingItems({ track, onClose }: { track: Track; onClose: () => void }) {
   const stream = usePlayer((s) => (s.nowPlaying?.videoId === track.videoId ? s.nowPlaying.stream : null));
   const current = usePlayer((s) => s.nowPlaying?.videoId === track.videoId);
-  const addonsOn = useAddons((s) => s.playFromAddons && s.sources.some((source) => source.enabled));
-  const upgrading = useUpgrades((s) => s.upgrading.includes(track.videoId));
-  const noBetter = useUpgrades((s) => s.noBetter?.videoId === track.videoId);
-  const inParty = useParty((s) => !!s.code);
-  const ownSong = !isAddonKey(track.videoId);
-  // The addon list loads lazily; the row needs it to know addons are set up.
-  useEffect(() => void ensureAddonsLoaded(), []);
+  const addonsOn = false;
+  const upgrading = false;
+  const noBetter = false;
+  const inParty = false;
+  const ownSong = true;
   const versions = useQuery({
     queryKey: ['versions', track.videoId],
     queryFn: () => versionsOf(track),

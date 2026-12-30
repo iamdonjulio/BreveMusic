@@ -1,0 +1,326 @@
+import { resolveLocalDownload } from '@/playback/downloadedStore';
+import {
+  clearExclusiveFallbackReason,
+  getActiveExclusivePlayheadSec,
+  isExclusiveAudioRequested,
+  releaseExclusiveSession,
+  setActiveExclusivePlayhead,
+  startExclusiveForLocal,
+} from '@/playback/exclusiveTransport';
+import { desktop } from '@/desktop';
+
+export interface AudioFormatInfo {
+  codec: string | null;
+  kbps: number | null;
+  sampleRateHz: number | null;
+  bitDepth: number | null;
+}
+
+export interface StreamStats {
+  itag?: string | number | null;
+  codec: string | null;
+  bitrateKbps: number | null;
+  sampleRateHz: number | null;
+  bitDepth?: number | null;
+  channels: number | null;
+  mode: 'local' | 'addon' | 'direct' | 'SABR';
+}
+
+export interface TrackMeta {
+  title: string;
+  artist: string;
+  album: string | null;
+  durationSec: number | null;
+  artworkUrl?: string | null;
+}
+
+export interface ResolvedAddonStream {
+  url: string;
+  sourceName: string;
+  transport: 'dash' | 'hls' | null;
+  format: AudioFormatInfo;
+  headers?: Record<string, string>;
+}
+
+export interface LoadedTrack {
+  videoId: string;
+  title: string;
+  author: string;
+  thumbnails: { url: string }[];
+  durationSec: number;
+  format: string;
+  client: string;
+  stream: StreamStats;
+  loudnessDb: number | null;
+}
+
+export type SourceMergeResult = 'merged' | 'cutover' | 'busy' | 'unavailable' | 'cancelled' | 'failed';
+
+export function isLossless(format: AudioFormatInfo | null | undefined): boolean {
+  const c = format?.codec?.toLowerCase() ?? '';
+  return c === 'flac' || c === 'alac' || c === 'wav' || c === 'pcm' || c === 'aiff' || c === 'aif';
+}
+
+export function isDolbyAtmos(format: AudioFormatInfo | null | undefined): boolean {
+  const c = format?.codec?.toLowerCase() ?? '';
+  return c.includes('dolby') || c === 'ec-3' || c === 'ac-3' || c === 'ac-4';
+}
+
+export function summary(format: AudioFormatInfo): string {
+  const parts = [
+    format.codec ? format.codec.toUpperCase() : null,
+    format.bitDepth ? `${format.bitDepth}-bit` : null,
+    format.sampleRateHz ? `${+(format.sampleRateHz / 1000).toFixed(1)} kHz` : null,
+    format.kbps ? `${format.kbps} kbps` : null,
+  ].filter(Boolean);
+  return parts.join(' · ') || 'Audio';
+}
+
+export function proxied(url: string): string {
+  return url;
+}
+
+export function isAddonKey(_key: string): boolean {
+  return false;
+}
+
+export async function addonStreamFor(
+  _meta: TrackMeta,
+  _signal?: AbortSignal,
+  _options?: { forDownload?: boolean; requireLossless?: boolean },
+): Promise<ResolvedAddonStream | null> {
+  return null;
+}
+
+export async function streamForKey(
+  _key: string,
+  _options?: { fresh?: boolean; forDownload?: boolean },
+): Promise<ResolvedAddonStream | null> {
+  return null;
+}
+
+export async function warmAddonSearch(_meta: TrackMeta): Promise<void> {}
+
+export interface LoadOptions {
+  startSec?: number;
+  autoplay?: boolean;
+  meta?: TrackMeta | null;
+  inParty?: boolean;
+  prefetch?: boolean;
+  youtubeOnly?: boolean;
+  preferAddonWaitMs?: number;
+  isVideo?: boolean;
+  allowExclusive?: boolean;
+}
+
+/**
+ * Local & HTTP audio engine wrapping HTMLAudioElement + Windows WASAPI Exclusive transport.
+ */
+export class YouTubeEngine {
+  readonly audio: HTMLAudioElement;
+  onFatal?: (videoId: string, message: string) => void;
+  onRecovered?: (track: LoadedTrack) => void;
+  onMergeSource?: (videoId: string, meta: TrackMeta, stream: ResolvedAddonStream) => Promise<SourceMergeResult>;
+  onRevertSource?: (videoId: string, meta: TrackMeta | null) => Promise<SourceMergeResult>;
+
+  private exclusiveActive = false;
+  private exclusiveTimeSec = 0;
+  private exclusivePaused = true;
+  private exclusiveDurationSec = 0;
+  private loading = false;
+
+  constructor(audio: HTMLAudioElement) {
+    this.audio = audio;
+  }
+
+  async warm(): Promise<void> {}
+
+  isLoading(): boolean {
+    return this.loading;
+  }
+
+  isExclusiveActive(): boolean {
+    return this.exclusiveActive;
+  }
+
+  isPaused(): boolean {
+    return this.exclusiveActive ? this.exclusivePaused : this.audio.paused;
+  }
+
+  currentTimeSec(): number {
+    if (this.exclusiveActive) return getActiveExclusivePlayheadSec() ?? this.exclusiveTimeSec;
+    return Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
+  }
+
+  durationSec(): number {
+    if (this.exclusiveActive) return this.exclusiveDurationSec;
+    return Number.isFinite(this.audio.duration) ? this.audio.duration : 0;
+  }
+
+  syncExclusiveSnapshot(snapshot: { active?: boolean; positionSec?: number; paused?: boolean; durationSec?: number }): void {
+    if (typeof snapshot.active === 'boolean') this.exclusiveActive = snapshot.active;
+    if (typeof snapshot.positionSec === 'number') this.exclusiveTimeSec = snapshot.positionSec;
+    if (typeof snapshot.paused === 'boolean') this.exclusivePaused = snapshot.paused;
+    if (typeof snapshot.durationSec === 'number') this.exclusiveDurationSec = snapshot.durationSec;
+  }
+
+  clearExclusiveSession(_fallbackToStandard?: boolean): void {
+    this.exclusiveActive = false;
+    this.exclusivePaused = true;
+    setActiveExclusivePlayhead(null);
+  }
+
+  async playControl(): Promise<void> {
+    if (this.exclusiveActive) {
+      this.exclusivePaused = false;
+      await desktop?.exclusiveAudio?.resume().catch(() => {});
+      return;
+    }
+    await this.audio.play();
+  }
+
+  pauseControl(): void {
+    if (this.exclusiveActive) {
+      this.exclusivePaused = true;
+      void desktop?.exclusiveAudio?.pause().catch(() => {});
+      return;
+    }
+    this.audio.pause();
+  }
+
+  seekControl(sec: number): void {
+    if (this.exclusiveActive) {
+      this.exclusiveTimeSec = sec;
+      void desktop?.exclusiveAudio?.seek(sec).catch(() => {});
+      return;
+    }
+    this.audio.currentTime = sec;
+  }
+
+  promotePrefetched(): void {}
+
+  async upgradeNow(): Promise<boolean | null> {
+    return null;
+  }
+
+  revertToOriginal(): boolean {
+    return false;
+  }
+
+  async stop(): Promise<void> {
+    if (this.exclusiveActive) {
+      this.clearExclusiveSession();
+      await releaseExclusiveSession();
+    }
+    this.audio.pause();
+    this.audio.removeAttribute('src');
+    this.audio.load();
+  }
+
+  async load(videoId: string, options: LoadOptions = {}): Promise<LoadedTrack> {
+    const startSec = options.startSec ?? 0;
+    const autoplay = options.autoplay ?? true;
+    const meta = options.meta;
+
+    this.loading = true;
+    try {
+      await this.stop();
+      clearExclusiveFallbackReason();
+
+      const local = await resolveLocalDownload(videoId);
+      if (!local) {
+        throw new Error('No audio source configured for this track yet.');
+      }
+
+      const wantExclusive = await isExclusiveAudioRequested();
+      if (wantExclusive && local.path) {
+        const res = await startExclusiveForLocal(local.path, startSec, autoplay);
+        if (res?.ok) {
+          this.exclusiveActive = true;
+          this.exclusivePaused = !autoplay;
+          this.exclusiveTimeSec = startSec;
+          this.exclusiveDurationSec = meta?.durationSec ?? 0;
+          return {
+            videoId,
+            title: meta?.title || 'Track',
+            author: meta?.artist || 'Artist',
+            thumbnails: meta?.artworkUrl ? [{ url: meta.artworkUrl }] : [],
+            durationSec: this.exclusiveDurationSec,
+            format: 'Local',
+            client: 'WASAPI Exclusive',
+            stream: {
+              codec: null,
+              bitrateKbps: null,
+              sampleRateHz: res.state?.outputSampleRateHz ?? null,
+              bitDepth: res.state?.outputBitDepth ?? null,
+              channels: 2,
+              mode: 'local',
+            },
+            loudnessDb: null,
+          };
+        }
+      }
+
+      this.audio.src = local.url;
+      if (startSec > 0) this.audio.currentTime = startSec;
+      if (autoplay) await this.audio.play();
+
+      return {
+        videoId,
+        title: meta?.title || 'Track',
+        author: meta?.artist || 'Artist',
+        thumbnails: meta?.artworkUrl ? [{ url: meta.artworkUrl }] : [],
+        durationSec: meta?.durationSec ?? 0,
+        format: 'Local',
+        client: 'Local',
+        stream: {
+          codec: null,
+          bitrateKbps: null,
+          sampleRateHz: null,
+          bitDepth: null,
+          channels: 2,
+          mode: 'local',
+        },
+        loudnessDb: null,
+      };
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  async loadAddonStream(
+    videoId: string,
+    stream: ResolvedAddonStream,
+    meta: TrackMeta,
+    startSec: number,
+    autoplay: boolean,
+    _allowExclusive: boolean,
+  ): Promise<LoadedTrack> {
+    this.loading = true;
+    try {
+      this.audio.src = stream.url;
+      if (startSec > 0) this.audio.currentTime = startSec;
+      if (autoplay) await this.audio.play();
+      return {
+        videoId,
+        title: meta.title,
+        author: meta.artist,
+        thumbnails: meta.artworkUrl ? [{ url: meta.artworkUrl }] : [],
+        durationSec: meta.durationSec ?? 0,
+        format: summary(stream.format),
+        client: stream.sourceName,
+        stream: {
+          codec: stream.format.codec,
+          bitrateKbps: stream.format.kbps,
+          sampleRateHz: stream.format.sampleRateHz,
+          bitDepth: stream.format.bitDepth,
+          channels: 2,
+          mode: 'addon',
+        },
+        loudnessDb: null,
+      };
+    } finally {
+      this.loading = false;
+    }
+  }
+}

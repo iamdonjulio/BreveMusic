@@ -25,12 +25,8 @@ import { config } from '@/config';
 import { desktop } from '@/desktop';
 import { LIBRARY_SECTIONS, type LibrarySection } from '@/data/music/library';
 import { useLibraryPlaylists, useSignedIn } from '@/data/music/queries';
-import { useSpotifyPlaylists } from '@/data/spotify/queries';
-import { useExtensionUpdate } from '@/extension/useExtensionUpdate';
-import { useSpotifySignedIn } from '@/extension/useSpotifyAuth';
 import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
-import { AccountButton } from './AccountButton';
 import { openUpdateDialog, useSoftwareUpdate } from './softwareUpdate';
 import {
   getLastNonSettingsHref,
@@ -182,46 +178,6 @@ function LibraryNav({ onNavigate }: { onNavigate: () => void }) {
   );
 }
 
-/** Spotify's playlists, once the extension can read them as the user (prompt §7.1). */
-function SpotifyNav({ onNavigate }: { onNavigate: () => void }) {
-  const playlists = useSpotifyPlaylists();
-  const activeSource = usePlayer((s) => (s.nowPlaying ? (s.queue[s.index]?.source ?? null) : null));
-  const playing = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
-  return (
-    <>
-      <h2 className={sectionHeader}>Spotify</h2>
-      <ul className={list}>
-        <li>
-          <SectionNavLink to="/spotify" end className={item} onNavigate={onNavigate}>
-            <AllPlaylistsIcon size={24} className={icon} />
-            <span className={navLabel}>All Spotify Playlists</span>
-          </SectionNavLink>
-        </li>
-        {playlists.data?.map((playlist) => {
-          const isCurrent = isQueueSourceCurrent(activeSource, 'spotify-playlist', playlist.id);
-          return (
-            <li key={playlist.id}>
-              <SectionNavLink to={`/spotify/playlist/${encodeURIComponent(playlist.id)}`} className={item} onNavigate={onNavigate}>
-                <span className={icon}>
-                  <ListMusic size={17} strokeWidth={1.8} />
-                </span>
-                <span className={navLabel}>{playlist.name}</span>
-                {isCurrent && (
-                  <PlayingIndicator
-                    playing={playing}
-                    plate={false}
-                    className="ml-auto shrink-0 [color:var(--artist-icon,var(--keyColor))]"
-                  />
-                )}
-              </SectionNavLink>
-            </li>
-          );
-        })}
-      </ul>
-    </>
-  );
-}
-
 /**
  * macOS draws its own window buttons (the traffic lights) at the top-left of
  * the window, at desktop/src/main.ts's trafficLightPosition; the sidebar
@@ -235,10 +191,8 @@ export function Sidebar() {
   const navigate = useNavigate();
   const drawerOpen = useUi((s) => s.drawerOpen);
   const setDrawerOpen = useUi((s) => s.setDrawerOpen);
-  const update = useExtensionUpdate();
   const softwareUpdate = useSoftwareUpdate();
   const signedIn = useSignedIn();
-  const spotifySignedIn = useSpotifySignedIn();
   const close = () => setDrawerOpen(false);
   const inSettings = isSettingsPath(location.pathname);
 
@@ -282,23 +236,8 @@ export function Sidebar() {
               <NavList items={DOWNLOADS_ONLY} onNavigate={close} />
             </>
           )}
-          {spotifySignedIn && <SpotifyNav onNavigate={close} />}
         </div>
         <div className="relative z-1 flex flex-col gap-2 px-3 pt-2.5 pb-4">
-          {!config.desktop && (
-            <SectionNavLink to="/extension" className={item} onNavigate={close}>
-              {/* Chrome's own toolbar glyph for extensions (Material "extension"). */}
-              <span className={icon}>
-                <MdOutlineExtension size={18} />
-              </span>
-              <span className={navLabel}>BitChord Extension</span>
-              {update.state === 'available' && (
-                <span className="ml-auto rounded-[10px] bg-key px-[7px] py-0.5 type-subhead-emphasized text-white" title={`Version ${update.latest.version} is available`}>
-                  Update
-                </span>
-              )}
-            </SectionNavLink>
-          )}
           {config.desktop && softwareUpdate?.available && (
             <button type="button" className={`${item} w-full text-left`} onClick={openUpdateDialog}>
               <span className={icon}>
@@ -316,13 +255,8 @@ export function Sidebar() {
               </span>
             </button>
           )}
-          {!config.desktop && <AccountButton />}
           <div className="flex items-center justify-between gap-2">
-            {config.desktop ? (
-              <div className="min-w-0 flex-1">
-                <AccountButton />
-              </div>
-            ) : (
+            {config.desktop ? null : (
               <a className="inline-flex items-center gap-1 ps-1 type-callout text-primary hover:underline" href={config.androidAppUrl} target="_blank" rel="noreferrer">
                 <span>Get the Android app</span>
                 <ArrowUpRight size={14} strokeWidth={2} className="transition-colors duration-200 [color:var(--artist-icon,currentColor)]" />

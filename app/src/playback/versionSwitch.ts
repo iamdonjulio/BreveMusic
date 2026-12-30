@@ -2,7 +2,6 @@ import { create } from 'zustand';
 import { fetchWatchNext, searchSongs, searchVideos } from '@/data/music/api';
 import type { Track } from '@/data/music/types';
 import { queries, ranked } from '@/data/match/trackMatcher';
-import { ytAuthSnapshot } from '@/extension/useYtAuth';
 import { MUSIC_VIDEO_TYPE_ATV as ATV, musicVideoTypeFromRaw } from '@/data/music/videoType';
 import { trackLog } from './trackLog';
 
@@ -190,7 +189,7 @@ function rememberPair(a: Track, aIsVideo: boolean, b: Track, map: VersionTimeMap
 export async function versionsOf(track: Track): Promise<VersionInfo> {
   const held = known.get(track.videoId);
   if (held) return held;
-  const root = await fetchWatchNext(track.videoId, ytAuthSnapshot().signedIn);
+  const root = await fetchWatchNext(track.videoId, false);
   const info = parseVersions(root, track.videoId) ?? { isVideo: !track.album, self: null, official: null };
   if (info.official) rememberPair(track, info.isVideo, info.official.track, info.official.map);
   else known.set(track.videoId, info);

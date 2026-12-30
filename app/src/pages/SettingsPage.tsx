@@ -1,12 +1,9 @@
-import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { ChevronRight, Download, Laptop, Monitor, Palette, PlayCircle, Puzzle, Search, User, Users, Video, X } from 'lucide-react';
-import { ensureAddonsLoaded, useAddons } from '@/addons/store';
+import { useState, type ComponentType, type ReactNode } from 'react';
+import { ChevronRight, Download, Monitor, Palette, PlayCircle, Search, Video, X } from 'lucide-react';
 import { config } from '@/config';
 import { desktop } from '@/desktop';
 import { PageHeader } from '@/components/PageHeader';
 import { PrefetchLink } from '@/components/PrefetchLink';
-import { useParty } from '@/party/useParty';
-import { useConnect } from '@/connect/session';
 import { useSoftwareUpdate } from '@/shell/softwareUpdate';
 import { VersionNotesDialog } from '@/shell/VersionNotesDialog';
 import { settingsUi } from './settingsStyles';
@@ -37,28 +34,6 @@ function Card({ children, className = 'mb-4' }: { children: ReactNode; className
   return <section className={`${settingsUi.group} ${className}`.trim()}>{children}</section>;
 }
 
-/** Settings -> Addons, with how many are on. */
-function AddonsLinkRow() {
-  const sources = useAddons((s) => s.sources);
-  const loaded = useAddons((s) => s.loaded);
-  useEffect(() => void ensureAddonsLoaded(), []);
-  const on = sources.filter((s) => s.enabled).length;
-  const value = !loaded ? null : sources.length === 0 ? 'None' : on === 1 ? '1 on' : `${on} on`;
-  return <LinkRow to="/settings/addons" icon={<Puzzle size={20} />} title="Addons" value={value} />;
-}
-
-/** Settings -> Connect to Phone, under Listen Together as on the phone. */
-function ConnectLinkRow() {
-  const snapshot = useConnect((s) => s.snapshot);
-  const connected = snapshot?.devices.filter((d) => d.connected) ?? [];
-  const value = !snapshot?.enabled
-    ? 'Off'
-    : connected.length
-      ? `Connected to ${connected.map((d) => d.name).join(', ')}`
-      : 'Play on your phone over Wi-Fi, hotspot or USB';
-  return <LinkRow to="/settings/connect" icon={<Laptop size={20} />} title="Connect to Phone" value={value} />;
-}
-
 const DESKTOP_DETAIL = desktop?.platform === 'darwin' ? 'Menu bar' : 'System tray';
 const DEVELOPER_HREF = 'https://github.com/kushagrasinghx';
 const DESKTOP_DEVELOPER_HREF = 'https://github.com/TeamBitChord/BitChord-PC/graphs/contributors';
@@ -71,26 +46,20 @@ const COLOPHON_LINKS = [
 
 /** Main settings page, mirroring the Android SettingsSheet layout. */
 export default function SettingsPage() {
-  const party = useParty();
   // The desktop app's own version (from the main process); null on the web.
   const appVersion = useSoftwareUpdate()?.currentVersion ?? null;
   const [notesOpen, setNotesOpen] = useState(false);
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
   const match = (title: string) => !q || title.toLowerCase().includes(q);
-  const accountMatch = match('Accounts') || match('Account & Integrations');
-  const listenTogetherMatch = match('Listen Together');
-  const addonsMatch = config.desktop && (match('Addons') || match('Sources'));
   const desktopMatch = config.desktop && (match('Desktop') || match('Tray') || match('Menu Bar'));
   const playbackMatch =
     match('Playback') || (config.desktop && (match('Bit-Perfect') || match('Bit Perfect') || match('DAC') || match('WASAPI')));
   const generalMatch =
-    addonsMatch ||
     desktopMatch ||
     playbackMatch ||
     ['Downloads', 'Content Preference', 'Appearance'].some((title) => match(title));
-  const connectMatch = config.desktop && match('Connect to Phone');
-  const anyMatch = accountMatch || listenTogetherMatch || connectMatch || generalMatch;
+  const anyMatch = generalMatch;
 
   return (
     <div className={settingsUi.centered}>
@@ -122,26 +91,9 @@ export default function SettingsPage() {
           </form>
         </div>
 
-        {/* Accounts */}
-        {(accountMatch || listenTogetherMatch || connectMatch) && (
-          <>
-            <h2 className={settingsUi.sectionHeaderFirst}>Accounts</h2>
-            <Card>
-              {accountMatch && (
-                <LinkRow to="/settings/account" icon={<User size={20} />} title="Account & Integrations" value="YouTube Music, Spotify, Discord and more" />
-              )}
-              {listenTogetherMatch && (
-                <LinkRow to="/settings/listen-together" icon={<Users size={20} />} title="Listen Together" value={party.code ? `In party ${party.code}` : 'Listen in sync with friends'} />
-              )}
-              {connectMatch && <ConnectLinkRow />}
-            </Card>
-          </>
-        )}
-
         {/* General settings */}
         {generalMatch && (
           <Card>
-            {addonsMatch && <AddonsLinkRow />}
             {match('Downloads') && (
               <LinkRow to="/settings/downloads" icon={<Download size={20} />} title="Downloads" value="Offline playback" />
             )}

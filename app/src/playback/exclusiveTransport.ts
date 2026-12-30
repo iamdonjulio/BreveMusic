@@ -1,5 +1,4 @@
-import { isLossless } from '@/addons/format';
-import type { ResolvedAddonStream } from '@/addons/resolve';
+import { isLossless, type ResolvedAddonStream } from '@/playback/audioEngine';
 import { desktop, loadDesktopSettings, type ExclusiveAudioState, type ExclusiveStartResult } from '@/desktop';
 import { fetchManifestAudio } from '@/playback/manifestFile';
 

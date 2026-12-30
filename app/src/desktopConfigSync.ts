@@ -1,7 +1,5 @@
 import { desktop } from './desktop';
 import { usePlayer } from './state/player';
-import { useHistorySettings } from './playback/historyReporting';
-import { useSpotifySettings } from './data/spotify/canvas';
 import { isMotionQuality, useAppleSettings } from './data/apple/motionArt';
 import { useArtistSignatureSettings } from './data/artistSignature';
 import { orderedSources, type LyricsSourceId } from './lyrics/sources';
@@ -36,14 +34,6 @@ export function startConfigSync(): (() => void) | undefined {
   };
   pushPlayer();
   const unsubPlayer = usePlayer.subscribe(pushPlayer);
-
-  const pushHistory = () => void cfg.set({ history: { share: useHistorySettings.getState().share } });
-  pushHistory();
-  const unsubHistory = useHistorySettings.subscribe(pushHistory);
-
-  const pushSpotify = () => void cfg.set({ spotify: { canvas: useSpotifySettings.getState().canvas } });
-  pushSpotify();
-  const unsubSpotify = useSpotifySettings.subscribe(pushSpotify);
 
   const pushApple = () => {
     const s = useAppleSettings.getState();
@@ -120,8 +110,6 @@ export function startConfigSync(): (() => void) | undefined {
   return () => {
     cancelled = true;
     unsubPlayer();
-    unsubHistory();
-    unsubSpotify();
     unsubApple();
     unsubSignature();
     unsubLyrics();
