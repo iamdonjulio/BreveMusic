@@ -1,14 +1,13 @@
 name: Desktop
 
-# Breve Music for Windows, macOS and Linux (Electron). Each OS builds on its own
-# runner, since installers are best made on the system they're for.
+# Breve Music for Windows (Electron NSIS installer).
 #
-# - Pushes to main and pull requests: build all three and keep the installers
-#   as workflow artifacts (Actions → the run → Artifacts).
+# - Pushes to main and pull requests: build the Windows installer and keep it
+#   as a workflow artifact (Actions → the run → Artifacts).
 # - Run workflow (workflow_dispatch): the same, on any branch, plus
 #   SHA256SUMS and build provenance attestations.
-# - A published GitHub release: the same, versioned from its tag (v1.10 →
-#   1.10.0), signed where the signing secrets exist, and the installers and
+# - A published GitHub release: the same, versioned from its tag (v1.0.0 →
+#   1.0.0), signed if SignPath secrets are configured, and the installer and
 #   SHA256SUMS are attached to that release. Files the release already has
 #   are never replaced, so their download counts stay.
 on:
@@ -36,12 +35,6 @@ jobs:
           - name: Windows
             os: windows-latest
             target: --win
-          - name: macOS
-            os: macos-latest
-            target: --mac
-          - name: Linux
-            os: ubuntu-latest
-            target: --linux
     runs-on: ${{ matrix.os }}
     permissions:
       # Attaching the installers to a release.
