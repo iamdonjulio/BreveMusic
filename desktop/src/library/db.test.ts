@@ -294,4 +294,50 @@ describe('LibraryDatabase (SQLite)', () => {
       db.close();
     }
   });
+
+  it('normalizes inflated partial-chunk durations in SQLite on startup', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'breve-db-dur-'));
+    const dbPath = join(dir, 'library.db');
+    const artDir = join(dir, 'art');
+    const db1 = new LibraryDatabase(dbPath, artDir);
+    try {
+      db1.upsertTracks([
+        sampleTrack({
+          id: 'bad_flac',
+          sourcePath: 'a/petta.flac',
+          format: 'FLAC',
+          size: 35_000_000,
+          duration: 36252,
+        }),
+        sampleTrack({
+          id: 'bad_wav',
+          sourcePath: 'a/master.wav',
+          format: 'WAV',
+          size: 40_000_044,
+          sampleRate: 44100,
+          bitDepth: 16,
+          duration: 51501,
+        }),
+        sampleTrack({
+          id: 'good_flac',
+          sourcePath: 'a/powerhouse.flac',
+          format: 'FLAC',
+          size: 25_000_000,
+          duration: 207,
+        }),
+      ]);
+    } finally {
+      db1.close();
+    }
+
+    const db2 = new LibraryDatabase(dbPath, artDir);
+    try {
+      expect(db2.getTrackById('bad_flac')?.duration).toBe(0);
+      expect(db2.getTrackById('bad_wav')?.duration).toBeCloseTo(40_000_000 / (44100 * 2 * 2), 1);
+      expect(db2.getTrackById('good_flac')?.duration).toBe(207);
+    } finally {
+      db2.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -89,10 +89,21 @@ export function fallbackMetadataFromPath(relativePath: string, folderHint?: stri
   const artist = 'Unknown Artist';
   let year: number | null = null;
 
-  // Use only the immediate parent folder name as fallback album when tags are missing;
-  // never treat generic container folders (e.g. "ACDs") as the artist.
+  const isGenericContainerFolder = (name: string): boolean =>
+    /^(?:wav|flac|mp3|aac|alac|aif|aiff|ogg|opus|cd|cd\s*\d+|disc\s*\d+|disk\s*\d+|dvd|bd|bluray|blu-ray|audio|music|tracks)$/i.test(
+      name.trim(),
+    );
+
+  // Skip trailing generic format/disc subfolders (e.g. "WAV", "FLAC", "Disc 1", "CD 2")
+  // and step up to the parent release folder when one exists.
+  while (segments.length > 1 && isGenericContainerFolder(segments[segments.length - 1]!)) {
+    segments.pop();
+  }
   if (segments.length >= 1) {
-    album = segments[segments.length - 1]!.trim() || album;
+    const candidate = segments[segments.length - 1]!.trim();
+    if (candidate && !isGenericContainerFolder(candidate)) {
+      album = candidate;
+    }
   }
 
   const yearMatch = /\((\d{4})\)\s*$/.exec(album);
@@ -131,6 +142,7 @@ export function resolveTrackDurationSeconds(
   parsedBytes?: number,
 ): number {
   let duration = format?.duration && Number.isFinite(format.duration) ? format.duration : 0;
+  let hasExactDuration = false;
 
   if (
     (resolvedFormat === 'WAV' || resolvedFormat === 'AIFF') &&
@@ -143,8 +155,11 @@ export function resolveTrackDurationSeconds(
     const bytesPerSec = format.sampleRate * format.numberOfChannels * (format.bitsPerSample / 8);
     if (bytesPerSec > 0) {
       const pcmDuration = (totalBytes - 44) / bytesPerSec;
-      if (pcmDuration > 0 && (duration <= 0 || Math.abs(pcmDuration - duration) > 2)) {
-        duration = pcmDuration;
+      if (pcmDuration > 0) {
+        if (duration <= 0 || Math.abs(pcmDuration - duration) > 2) {
+          duration = pcmDuration;
+        }
+        hasExactDuration = true;
       }
     }
   }
@@ -158,20 +173,24 @@ export function resolveTrackDurationSeconds(
     const sampleDuration = format.numberOfSamples / format.sampleRate;
     if (sampleDuration > 0) {
       duration = sampleDuration;
+      hasExactDuration = true;
     }
   }
 
+  // Only estimate from bitrate when exact sample/PCM duration is unavailable
+  // and bitrate is a plausible audio bitrate (>= 32 kbps) rather than a partial-chunk artifact.
   if (
+    !hasExactDuration &&
     totalBytes &&
     parsedBytes &&
     totalBytes > parsedBytes * 2 &&
     duration > 0 &&
     format?.bitrate &&
     Number.isFinite(format.bitrate) &&
-    format.bitrate > 0
+    format.bitrate >= 32_000
   ) {
     const estDuration = (totalBytes * 8) / format.bitrate;
-    if (estDuration > duration * 1.5) {
+    if (estDuration > duration * 1.5 && estDuration <= 7200) {
       duration = estDuration;
     }
   }

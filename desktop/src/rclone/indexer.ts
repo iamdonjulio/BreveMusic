@@ -400,6 +400,57 @@ async function parseWavTailMetadata(
   return { id3Meta, listInfo };
 }
 
+function parseIeee80Extended(buf: Uint8Array, offset: number): number {
+  if (offset + 10 > buf.length) return 0;
+  const view = new DataView(buf.buffer, buf.byteOffset + offset, 10);
+  const exponRaw = view.getUint16(0, false);
+  const sign = (exponRaw & 0x8000) !== 0 ? -1 : 1;
+  const expon = exponRaw & 0x7fff;
+  const hiMant = view.getUint32(2, false);
+  const loMant = view.getUint32(6, false);
+  if (expon === 0 && hiMant === 0 && loMant === 0) return 0;
+  if (expon === 0x7fff) return 0;
+  const f = hiMant * 2 ** (expon - 16383 - 31) + loMant * 2 ** (expon - 16383 - 63);
+  return sign * f;
+}
+
+/**
+ * Parses AIFF/AIFC `COMM` header directly from a partial Range buffer when
+ * `music-metadata` throws `AiffContentError` on truncated `SSND` chunks.
+ */
+export function parseAiffHeaderFallback(
+  bytes: Uint8Array,
+): { sampleRate?: number; bitsPerSample?: number; numberOfChannels?: number; numberOfSamples?: number } | null {
+  if (bytes.byteLength < 12) return null;
+  const form = String.fromCharCode(bytes[0]!, bytes[1]!, bytes[2]!, bytes[3]!);
+  const kind = String.fromCharCode(bytes[8]!, bytes[9]!, bytes[10]!, bytes[11]!);
+  if (form !== 'FORM' || (kind !== 'AIFF' && kind !== 'AIFC')) return null;
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 12;
+  while (offset + 8 <= bytes.byteLength) {
+    const chunkId = String.fromCharCode(bytes[offset]!, bytes[offset + 1]!, bytes[offset + 2]!, bytes[offset + 3]!);
+    const chunkSize = view.getUint32(offset + 4, false);
+    const dataStart = offset + 8;
+    if (chunkId === 'COMM' && dataStart + 18 <= bytes.byteLength) {
+      const numberOfChannels = view.getInt16(dataStart, false);
+      const numberOfSamples = view.getUint32(dataStart + 2, false);
+      const bitsPerSample = view.getInt16(dataStart + 6, false);
+      const sampleRate = Math.round(parseIeee80Extended(bytes, dataStart + 8));
+      return {
+        numberOfChannels: numberOfChannels > 0 ? numberOfChannels : undefined,
+        numberOfSamples: numberOfSamples > 0 ? numberOfSamples : undefined,
+        bitsPerSample: bitsPerSample > 0 ? bitsPerSample : undefined,
+        sampleRate: sampleRate > 0 ? sampleRate : undefined,
+      };
+    }
+    const padded = chunkSize + (chunkSize % 2);
+    if (padded <= 0) break;
+    offset = dataStart + padded;
+  }
+  return null;
+}
+
 export async function parseAudioTrackWithRange(
   file: CrawledAudioFile,
   db: Pick<LibraryDatabase, 'saveArtwork'>,
@@ -410,6 +461,7 @@ export async function parseAudioTrackWithRange(
   sourceId: SourceId = 'rclone',
   existingId?: string,
   albumCoverCache?: Map<string, string>,
+  scanStats?: { missingAlbumCount: number; aiffFallbackCount: number },
 ): Promise<SourceTrack> {
   const ext = extname(file.relativePath).toLowerCase();
   const mimeType = mimeForAudioExt(ext);
@@ -451,8 +503,14 @@ export async function parseAudioTrackWithRange(
     meta = await parseBuffer(chunk.bytes, { mimeType, size: effectiveTotalSize }, { duration: true, skipCovers });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.warn(`Breve rclone indexer: parseBuffer failed for ${file.relativePath}`, err);
-    logWarn('rclone-indexer', `parseBuffer failed for ${file.relativePath}: ${msg}`);
+    const isAiffTruncated = (ext === '.aif' || ext === '.aiff') && /SSND|AiffContentError|FORM/i.test(msg);
+    if (isAiffTruncated) {
+      if (scanStats) scanStats.aiffFallbackCount += 1;
+      else logInfo('rclone-indexer', `AIFF partial range fallback for ${file.relativePath}: ${msg}`);
+    } else {
+      console.warn(`Breve rclone indexer: parseBuffer failed for ${file.relativePath}`, err);
+      logWarn('rclone-indexer', `parseBuffer failed for ${file.relativePath}: ${msg}`);
+    }
     meta = null;
   }
 
@@ -521,7 +579,9 @@ export async function parseAudioTrackWithRange(
 
   const totalBytes = file.size ?? chunk.totalSize;
   const common = meta?.common;
-  const format = meta?.format;
+  const aiffHeader =
+    !meta?.format?.duration && (ext === '.aif' || ext === '.aiff') ? parseAiffHeaderFallback(chunk.bytes) : null;
+  const format = aiffHeader ? { ...meta?.format, ...aiffHeader } : meta?.format;
   const resolvedFormat = formatNameForExt(ext, format?.container, format?.codec);
   const duration = resolveTrackDurationSeconds(format, resolvedFormat, totalBytes, chunk.bytes.byteLength);
   const bitrate =
@@ -554,10 +614,14 @@ export async function parseAudioTrackWithRange(
   const isrc = common?.isrcs?.find((s) => Boolean(s?.trim()))?.trim() || null;
   const taggedAlbum = common?.album?.trim() || tailInfo.album;
   if (!taggedAlbum && meta) {
-    const msg = `no embedded album tag in ${isWavLike ? 'header/tail' : 'header'} for ${file.relativePath} (${resolvedFormat}), falling back to "${fallback.album}"`;
-    console.info(`Breve rclone indexer: ${msg}`);
-    logInfo('rclone-indexer', msg);
-  } else if (!meta) {
+    if (scanStats) {
+      scanStats.missingAlbumCount += 1;
+    } else {
+      const msg = `no embedded album tag in ${isWavLike ? 'header/tail' : 'header'} for ${file.relativePath} (${resolvedFormat}), falling back to "${fallback.album}"`;
+      console.info(`Breve rclone indexer: ${msg}`);
+      logInfo('rclone-indexer', msg);
+    }
+  } else if (!meta && !aiffHeader) {
     logWarn('rclone-indexer', `no parsed metadata for ${file.relativePath} (${resolvedFormat}), using fallback`);
   }
 
@@ -681,6 +745,7 @@ export async function crawlAndIndexRclone({
       }
     : undefined;
 
+  const scanStats = { missingAlbumCount: 0, aiffFallbackCount: 0 };
   const workers = Array.from({ length: Math.min(INDEX_CONCURRENCY, Math.max(1, total)) }, async () => {
     while (cursor < toIndex.length) {
       if (signal?.aborted) return;
@@ -704,6 +769,7 @@ export async function crawlAndIndexRclone({
           sourceId,
           existingId,
           albumCoverCache,
+          scanStats,
         );
         upserts.push(track);
       } catch (error) {
@@ -722,6 +788,18 @@ export async function crawlAndIndexRclone({
   });
 
   await Promise.all(workers);
+
+  if (scanStats.missingAlbumCount > 0) {
+    const summary = `${scanStats.missingAlbumCount} track(s) had no embedded album tag and fell back to folder/filename metadata.`;
+    console.info(`Breve rclone indexer: ${summary}`);
+    logInfo('rclone-indexer', summary);
+  }
+  if (scanStats.aiffFallbackCount > 0) {
+    logInfo(
+      'rclone-indexer',
+      `${scanStats.aiffFallbackCount} AIFF track(s) used COMM header fallback after partial-range SSND parse error.`,
+    );
+  }
 
   onProgress?.({
     source: sourceId,

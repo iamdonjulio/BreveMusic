@@ -391,4 +391,48 @@ describe('rclone directory crawler & fallback tag parser', () => {
     expect(track.title).toBe('Kaatu Mooliyo');
     expect(track.year).toBe(2014);
   });
+
+  it('falls back to AIFF COMM header & parent release folder when SSND is truncated on partial range', async () => {
+    const aiffHead = Buffer.alloc(64, 0);
+    aiffHead.write('FORM', 0, 'ascii');
+    aiffHead.writeUInt32BE(10_000_000, 4);
+    aiffHead.write('AIFF', 8, 'ascii');
+    aiffHead.write('COMM', 12, 'ascii');
+    aiffHead.writeUInt32BE(18, 16);
+    aiffHead.writeInt16BE(2, 20);
+    aiffHead.writeUInt32BE(44100 * 180, 22);
+    aiffHead.writeInt16BE(16, 26);
+    aiffHead.writeUInt16BE(0x400e, 28);
+    aiffHead.writeUInt32BE(0xac440000, 30);
+    aiffHead.writeUInt32BE(0, 34);
+    aiffHead.write('SSND', 38, 'ascii');
+    aiffHead.writeUInt32BE(9_999_900, 42);
+
+    const mockFetch = vi.fn(async () =>
+      new Response(new Uint8Array(aiffHead), {
+        status: 206,
+        headers: { 'Content-Range': 'bytes 0-63/10000008' },
+      }),
+    );
+
+    const { parseAudioTrackWithRange } = await import('./indexer');
+    const track = await parseAudioTrackWithRange(
+      {
+        relativePath: 'Artist X/Master (2021)/CD 1/AIFF/01 - Vaathi Coming.aiff',
+        encodedPath: 'Artist%20X/Master%20(2021)/CD%201/AIFF/01%20-%20Vaathi%20Coming.aiff',
+        streamUrl: 'http://127.0.0.1:8080/01.aiff',
+        size: 10_000_008,
+      },
+      { saveArtwork: () => 'bitchord-artwork://art/none.jpg' },
+      mockFetch as unknown as typeof fetch,
+    );
+
+    expect(track.format).toBe('AIFF');
+    expect(track.album).toBe('Master');
+    expect(track.year).toBe(2021);
+    expect(track.title).toBe('Vaathi Coming');
+    expect(track.sampleRate).toBe(44100);
+    expect(track.bitDepth).toBe(16);
+    expect(track.duration).toBe(180);
+  });
 });

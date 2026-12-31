@@ -1,4 +1,4 @@
-import { Activity, ChevronLeft, ChevronRight, Minus, MoreHorizontal, Plus, Tag } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Minus, MoreHorizontal, Plus, Tag } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
@@ -645,74 +645,6 @@ function TrackMenuItems({
       {desktop?.metadata && (
         <MenuItem icon={<Tag size={16} />} onSelect={() => (onClose(), openEditTags(track))}>
           Edit Tags
-        </MenuItem>
-      )}
-      {desktop?.library?.remeasureDuration && (
-        <MenuItem
-          icon={<InfoIcon size={17} />}
-          onSelect={() => {
-            onClose();
-            void desktop?.library?.remeasureDuration?.(track.videoId).then((updated) => {
-              if (updated) {
-                void queryClient.invalidateQueries({ queryKey: ['music'] });
-                toast(`Updated duration (${Math.floor(updated.duration / 60)}:${String(Math.floor(updated.duration % 60)).padStart(2, '0')})`);
-              } else {
-                toast('Could not re-measure track duration');
-              }
-            });
-          }}
-        >
-          Fix Duration
-        </MenuItem>
-      )}
-      {desktop?.library?.getAudioFeatures && (
-        <MenuItem
-          icon={<Activity size={16} />}
-          onSelect={() => {
-            onClose();
-            void (async () => {
-              const cached = await desktop?.library?.getAudioFeatures?.(track.videoId).catch(() => null);
-              if (cached?.bpm && cached.bpm > 0) {
-                toast(`BPM: ${Math.round(cached.bpm)} BPM${cached.musicalKey ? ` · ${cached.musicalKey}` : ''}`);
-                return;
-              }
-              toast(`Analyzing BPM for ${track.title}…`);
-              const amHit = await desktop?.audiometa?.resolveTrack?.(track.videoId).catch(() => null);
-              if (amHit?.bpm && amHit.bpm > 0) {
-                void queryClient.invalidateQueries({ queryKey: ['audio-features', track.videoId] });
-                toast(
-                  `Detected ${Math.round(amHit.bpm)} BPM${amHit.musicalKey ? ` · ${amHit.musicalKey}` : ''} (Audiometa)`,
-                );
-                return;
-              }
-              const { analyzer } = await import('@/playback/automix');
-              const artist = track.artists.map((a) => a.name).join(', ');
-              const finish = () => {
-                const st = analyzer.statusOf(track.videoId);
-                if (st === 'done') {
-                  const res = analyzer.get(track.videoId);
-                  if (res?.bpm && res.bpm > 0) {
-                    toast(`Detected ${Math.round(res.bpm)} BPM for ${track.title}`);
-                  } else {
-                    toast(`Could not detect BPM for ${track.title}`);
-                  }
-                  return true;
-                }
-                if (st === 'error') {
-                  toast(`BPM analysis failed for ${track.title}`);
-                  return true;
-                }
-                return false;
-              };
-              const unsub = analyzer.subscribe(() => {
-                if (finish()) unsub();
-              });
-              analyzer.request(track.videoId, { title: track.title, artist }, true);
-              if (finish()) unsub();
-            })();
-          }}
-        >
-          Analyze BPM
         </MenuItem>
       )}
 

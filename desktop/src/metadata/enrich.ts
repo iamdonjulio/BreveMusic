@@ -644,7 +644,17 @@ export async function enrichTrackMetadata(
       const lyrics = await fetchLrclibLyrics(cleanArtist, cleanTitle, cleanAlbum);
       if (lyrics) fields.lyrics = lyrics;
     }
-    const parts: string[] = [req.releaseId?.trim() ? 'MusicBrainz' : 'Release Match'];
+    const rid = req.releaseId?.trim() ?? '';
+    const providerLabel = rid.startsWith('itunes:')
+      ? 'iTunes'
+      : rid.startsWith('deezer:')
+        ? 'Deezer'
+        : rid.startsWith('audiometa:')
+          ? 'Audiometa'
+          : rid
+            ? 'MusicBrainz'
+            : 'Release Match';
+    const parts: string[] = [providerLabel];
     if (fields.artworkDataUrl) parts.push('Cover Art');
     if (fields.lyrics) parts.push('LRCLIB');
     return {

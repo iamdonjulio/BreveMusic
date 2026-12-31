@@ -381,6 +381,66 @@ export class LibraryDatabase {
     }
 
     this.migrateLegacyRcloneSource();
+    this.normalizeInflatedDurations();
+  }
+
+  /**
+   * Repairs or resets impossible durations (> 30 min with implied bitrate < 32 kbps)
+   * left behind by partial-chunk bitrate estimation bugs.
+   */
+  private normalizeInflatedDurations(): void {
+    const suspects = this.db
+      .prepare(
+        `SELECT id, format, size, sample_rate, bit_depth, duration, metadata_locked
+         FROM tracks
+         WHERE duration > 1800 AND size IS NOT NULL AND size > 0 AND ((size * 8.0) / duration) < 32000`,
+      )
+      .all() as unknown as Array<{
+      id: string;
+      format: string;
+      size: number;
+      sample_rate: number | null;
+      bit_depth: number | null;
+      duration: number;
+      metadata_locked: number;
+    }>;
+    if (suspects.length === 0) return;
+
+    const updateWav = this.db.prepare('UPDATE tracks SET duration = ? WHERE id = ?');
+    const resetLocked = this.db.prepare('UPDATE tracks SET duration = 0 WHERE id = ?');
+    const resetUnlocked = this.db.prepare('UPDATE tracks SET duration = 0, modified_at = 0 WHERE id = ?');
+
+    this.db.exec('BEGIN');
+    try {
+      for (const row of suspects) {
+        if (
+          (row.format === 'WAV' || row.format === 'AIFF') &&
+          row.size > 44 &&
+          row.sample_rate &&
+          row.sample_rate > 0 &&
+          row.bit_depth &&
+          row.bit_depth > 0
+        ) {
+          const bytesPerSec = row.sample_rate * 2 * (row.bit_depth / 8);
+          const pcmDuration = bytesPerSec > 0 ? (row.size - 44) / bytesPerSec : 0;
+          if (pcmDuration > 0 && pcmDuration <= 1800) {
+            updateWav.run(pcmDuration, row.id);
+            continue;
+          }
+        }
+        if (row.metadata_locked) {
+          resetLocked.run(row.id);
+        } else {
+          resetUnlocked.run(row.id);
+        }
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    this.rebuildAlbums();
   }
 
   /**

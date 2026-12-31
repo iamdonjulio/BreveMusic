@@ -174,12 +174,22 @@ describe('Lossless metadata tag writer', () => {
 
     // 32 MB 24-bit/48kHz stereo WAV where music-metadata reported ~24s from a 2 MB chunk
     const wavDur = resolveTrackDurationSeconds(
-      { duration: 24.6, sampleRate: 48000, bitsPerSample: 24, numberOfChannels: 2 },
+      { duration: 24.6, sampleRate: 48000, bitsPerSample: 24, numberOfChannels: 2, bitrate: 8000 },
       'WAV',
       32 * 1024 * 1024,
       2 * 1024 * 1024,
     );
     expect(wavDur).toBeGreaterThan(100);
+    expect(wavDur).toBeLessThan(200);
+
+    // 40 MB FLAC with exact numberOfSamples/sampleRate must NOT be overwritten by bogus partial-chunk bitrate
+    const flacDur = resolveTrackDurationSeconds(
+      { duration: 207, numberOfSamples: 207 * 44100, sampleRate: 44100, bitrate: 8000 },
+      'FLAC',
+      40 * 1024 * 1024,
+      2 * 1024 * 1024,
+    );
+    expect(flacDur).toBe(207);
   });
 
   it('applies selective fields and per-track artists in saveAlbumTags while preserving unchecked titles', async () => {
