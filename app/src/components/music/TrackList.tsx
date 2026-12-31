@@ -47,7 +47,7 @@ const cell = 'flex h-full min-w-0 items-center overflow-hidden';
 // 396 / 274 / 274 / 141 at 1440px (report §14).
 const playlistColumns = 'grid-cols-[minmax(0,36.5fr)_minmax(0,25.25fr)_minmax(0,25.25fr)_minmax(0,13fr)]';
 // Artist and album: playlists only, and not below 768px.
-const secondary = `${cell} pe-2.5 max-md:hidden`;
+const secondary = `${cell} pe-4 max-md:hidden`;
 const tertiary = `${cell} pe-4 max-md:hidden`;
 // A row from another catalogue with no YouTube Music song (yet) is dimmed.
 const dimmed = 'group-data-unavailable/row:opacity-45';
@@ -175,7 +175,7 @@ function Row({ track, variant, position, fallbackArtwork, fallbackArtists, sourc
       title={unavailable === 'matching' ? 'Looking for this on YouTube Music…' : unavailable === 'missing' ? 'Not found on YouTube Music' : undefined}
       onDoubleClick={onPlay}
     >
-      <div className={`${cell} gap-3`}>
+      <div className={`${cell} gap-3 pe-4`}>
         <div className={`relative grid shrink-0 place-items-center ${video ? 'w-[71px]' : 'w-10'}${variant === 'playlist' ? ' ms-[7px]' : ''}`}>
           {variant === 'playlist' ? (
             <>

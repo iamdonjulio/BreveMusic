@@ -165,6 +165,8 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     saveAudioFeatures: (trackId: string, bpm: number | null, bpmConfidence?: number | null) =>
       ipcRenderer.invoke('bitchord-library:save-audio-features', trackId, bpm, bpmConfidence),
     getAudioFeatures: (trackId: string) => ipcRenderer.invoke('bitchord-library:get-audio-features', trackId),
+    saveDuration: (trackId: string, durationSec: number) =>
+      ipcRenderer.invoke('bitchord-library:save-duration', trackId, durationSec),
     remeasureDuration: (trackId: string) => ipcRenderer.invoke('bitchord-library:remeasure-duration', trackId),
     rebuildCache: () => ipcRenderer.invoke('bitchord-library:rebuild-cache'),
     cancelScan: () => ipcRenderer.invoke('bitchord-library:cancel-scan'),

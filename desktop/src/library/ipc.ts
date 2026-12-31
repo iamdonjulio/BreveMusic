@@ -852,6 +852,15 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     return db.getTrackAudioFeatures(trackId);
   });
 
+  ipcMain.handle('bitchord-library:save-duration', (event, trackId: unknown, durationSec: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string' || !trackId) return false;
+    if (typeof durationSec !== 'number' || !Number.isFinite(durationSec) || durationSec <= 0) return false;
+    const existing = db.getTrackById(trackId);
+    if (!existing) return false;
+    if (existing.duration > 0 && Math.abs(existing.duration - durationSec) <= 2) return false;
+    return db.updateTrackDurationOnly(trackId, durationSec);
+  });
+
   ipcMain.handle('bitchord-library:remeasure-duration', async (event, trackId: unknown) => {
     if (!fromPage(event) || typeof trackId !== 'string' || !trackId) return null;
     const track = db.getTrackById(trackId);

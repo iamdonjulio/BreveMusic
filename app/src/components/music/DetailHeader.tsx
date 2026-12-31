@@ -109,7 +109,7 @@ export function DetailHeader({ info, onPlay, onShuffle, canPlay, extra, rightAct
               })}
             </div>
           )}
-          <div className="mt-1 type-callout-emphasized text-secondary">{[info.subtitle, info.meta].filter(Boolean).join(' · ')}</div>
+          <div className="mt-1 type-callout-emphasized text-primary/80">{[info.subtitle, info.meta].filter(Boolean).join(' · ')}</div>
         </div>
         {info.description && (
           <div className="mt-[38px] flex max-w-[440px] items-end type-body-tall text-secondary [grid-area:description] max-md:mt-5">

@@ -385,20 +385,34 @@ export class LibraryDatabase {
   }
 
   /**
-   * Repairs or resets impossible durations (> 30 min with implied bitrate < 32 kbps)
-   * left behind by partial-chunk bitrate estimation bugs.
+   * Repairs or resets impossible durations left behind by partial-chunk bitrate
+   * estimation bugs (e.g. 23m–14h estimates on 3–5 min lossless/compressed tracks).
    */
   private normalizeInflatedDurations(): void {
     const suspects = this.db
       .prepare(
         `SELECT id, format, size, sample_rate, bit_depth, duration, metadata_locked
          FROM tracks
-         WHERE duration > 1800 AND size IS NOT NULL AND size > 0 AND ((size * 8.0) / duration) < 32000`,
+         WHERE (
+           format IN ('FLAC', 'WAV', 'AIFF', 'ALAC')
+           AND duration > 1200
+           AND (
+             (size IS NOT NULL AND size > 0 AND ((size * 8.0) / duration) < 250000)
+             OR ((size IS NULL OR size <= 0) AND duration > 3600)
+           )
+         ) OR (
+           format NOT IN ('FLAC', 'WAV', 'AIFF', 'ALAC')
+           AND duration > 1800
+           AND (
+             (size IS NOT NULL AND size > 0 AND ((size * 8.0) / duration) < 48000)
+             OR ((size IS NULL OR size <= 0) AND duration > 7200)
+           )
+         )`,
       )
       .all() as unknown as Array<{
       id: string;
       format: string;
-      size: number;
+      size: number | null;
       sample_rate: number | null;
       bit_depth: number | null;
       duration: number;
@@ -415,6 +429,7 @@ export class LibraryDatabase {
       for (const row of suspects) {
         if (
           (row.format === 'WAV' || row.format === 'AIFF') &&
+          row.size &&
           row.size > 44 &&
           row.sample_rate &&
           row.sample_rate > 0 &&
@@ -423,7 +438,7 @@ export class LibraryDatabase {
         ) {
           const bytesPerSec = row.sample_rate * 2 * (row.bit_depth / 8);
           const pcmDuration = bytesPerSec > 0 ? (row.size - 44) / bytesPerSec : 0;
-          if (pcmDuration > 0 && pcmDuration <= 1800) {
+          if (pcmDuration > 0 && pcmDuration <= 3600) {
             updateWav.run(pcmDuration, row.id);
             continue;
           }

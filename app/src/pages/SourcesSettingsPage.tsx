@@ -425,7 +425,7 @@ export default function SourcesSettingsPage() {
   return (
     <div className={settingsUi.centered}>
       <PageHeader title="Sources" back fallback="/settings" />
-      <div className={settingsUi.body}>
+      <div className={`${settingsUi.body} pb-32`}>
         {/* ---- Local Folders Section ---- */}
         <h2 className={settingsUi.sectionHeaderFirst}>Local Folders</h2>
         <section className={settingsUi.group}>
@@ -500,7 +500,7 @@ export default function SourcesSettingsPage() {
               </button>
               <button
                 type="button"
-                className={settingsUi.primaryButton}
+                className={localFolders.length === 0 ? `${settingsUi.secondaryButton} opacity-45` : settingsUi.primaryButton}
                 disabled={busyKey !== null || localScanning || localFolders.length === 0}
                 onClick={() => void runScan('local', false)}
               >
@@ -723,7 +723,9 @@ export default function SourcesSettingsPage() {
                                 ? `${src.remote} · ${src.status.error}`
                                 : lastResult
                                   ? `${src.remote} · ${formatScanSummary(lastResult)}`
-                                  : `${src.remote} · 127.0.0.1:${src.status.port ?? src.port} · ${STATUS_LABEL[src.status.state]}`
+                                  : src.status.state === 'running'
+                                    ? `${src.remote} · 127.0.0.1:${src.status.port ?? src.port}`
+                                    : `${src.remote} · 127.0.0.1:${src.status.port ?? src.port} · ${STATUS_LABEL[src.status.state]}`
                           }
                         >
                           {isScanning && progress
@@ -732,7 +734,9 @@ export default function SourcesSettingsPage() {
                               ? `${src.remote} · ${src.status.error}`
                               : lastResult
                                 ? `${src.remote} · ${formatScanSummary(lastResult)}`
-                                : `${src.remote} · 127.0.0.1:${src.status.port ?? src.port} · ${STATUS_LABEL[src.status.state]}`}
+                                : src.status.state === 'running'
+                                  ? `${src.remote} · 127.0.0.1:${src.status.port ?? src.port}`
+                                  : `${src.remote} · 127.0.0.1:${src.status.port ?? src.port} · ${STATUS_LABEL[src.status.state]}`}
                         </span>
                       </div>
                     </button>

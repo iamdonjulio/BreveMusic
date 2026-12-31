@@ -555,10 +555,13 @@ export async function parseAudioTrackWithRange(
     }
   }
 
-  // Expand to 2 MB only when non-WAV headers/duration failed to parse in the first 256 KB.
+  // Expand to 2 MB when non-WAV headers/duration OR embedded cover art were truncated in the first 256 KB.
   const needsMore =
     !isWavLike &&
-    (!meta || (!meta.common.title?.trim() && !meta.common.album?.trim()) || !meta.format.duration) &&
+    (!meta ||
+      (!meta.common.title?.trim() && !meta.common.album?.trim()) ||
+      !meta.format.duration ||
+      (!skipCovers && !meta.common.picture?.length)) &&
     (effectiveTotalSize === undefined || effectiveTotalSize > chunk.bytes.byteLength) &&
     chunk.bytes.byteLength < EXPANDED_RANGE_BYTES;
 

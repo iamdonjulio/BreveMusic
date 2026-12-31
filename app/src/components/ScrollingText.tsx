@@ -70,11 +70,13 @@ export function ScrollingText({ children, text, className = '' }: ScrollingTextP
       title={tooltip}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
-      className={`block w-full min-w-0 overflow-hidden whitespace-nowrap ${scrolling ? '' : 'text-ellipsis'} ${className}`}
+      className={`block w-full min-w-0 overflow-hidden whitespace-nowrap ${className}`}
     >
       <span
         ref={innerRef}
-        className="inline-block whitespace-nowrap will-change-transform"
+        className={`inline-block whitespace-nowrap align-bottom will-change-transform ${
+          scrolling ? '' : 'max-w-full overflow-hidden text-ellipsis'
+        }`}
         style={
           scrolling && offsetPx > 0
             ? {

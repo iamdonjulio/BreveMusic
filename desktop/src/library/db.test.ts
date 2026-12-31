@@ -319,6 +319,20 @@ describe('LibraryDatabase (SQLite)', () => {
           duration: 51501,
         }),
         sampleTrack({
+          id: 'bad_flac_23m',
+          sourcePath: 'a/master23.flac',
+          format: 'FLAC',
+          size: 30_000_000,
+          duration: 1406, // 23:26 (~170 kbps implied for FLAC -> inflated)
+        }),
+        sampleTrack({
+          id: 'bad_flac_null_size',
+          sourcePath: 'a/master_null.flac',
+          format: 'FLAC',
+          size: undefined,
+          duration: 11090, // 3:04:50 with missing size
+        }),
+        sampleTrack({
           id: 'good_flac',
           sourcePath: 'a/powerhouse.flac',
           format: 'FLAC',
@@ -333,6 +347,8 @@ describe('LibraryDatabase (SQLite)', () => {
     const db2 = new LibraryDatabase(dbPath, artDir);
     try {
       expect(db2.getTrackById('bad_flac')?.duration).toBe(0);
+      expect(db2.getTrackById('bad_flac_23m')?.duration).toBe(0);
+      expect(db2.getTrackById('bad_flac_null_size')?.duration).toBe(0);
       expect(db2.getTrackById('bad_wav')?.duration).toBeCloseTo(40_000_000 / (44100 * 2 * 2), 1);
       expect(db2.getTrackById('good_flac')?.duration).toBe(207);
     } finally {

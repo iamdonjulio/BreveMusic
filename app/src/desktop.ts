@@ -317,6 +317,7 @@ interface DesktopApi {
     autoplayRecommendations?(seedTrackId: string, excludeIds?: string[], limit?: number): Promise<SourceTrack[]>;
     saveAudioFeatures?(trackId: string, bpm: number | null, bpmConfidence?: number | null): Promise<boolean>;
     getAudioFeatures?(trackId: string): Promise<TrackAudioFeatures | null>;
+    saveDuration?(trackId: string, durationSec: number): Promise<boolean>;
     remeasureDuration?(trackId: string): Promise<SourceTrack | null>;
     rebuildCache?(): Promise<{ preservedLocked: number; clearedUnlocked: number; results: ScanResult[]; cancelled?: boolean } | null>;
     cancelScan?(): Promise<boolean>;

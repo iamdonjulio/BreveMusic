@@ -416,6 +416,12 @@ export class YouTubeEngine {
       const onFirstByte = () => {
         const ms = Math.round(performance.now() - t0);
         void desktop?.logs?.write?.('INFO', 'playback', `first-byte track=${videoId} elapsedMs=${ms}`);
+        const d = this.audio.duration;
+        if (Number.isFinite(d) && d > 0 && desktop?.library?.saveDuration) {
+          void desktop.library.saveDuration(videoId, d).then((updated) => {
+            if (updated) void queryClient.invalidateQueries({ queryKey: ['music'] });
+          });
+        }
       };
       this.audio.addEventListener('loadeddata', onFirstByte, { once: true, signal: ac.signal });
 
