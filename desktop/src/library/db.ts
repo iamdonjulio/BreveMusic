@@ -6,6 +6,7 @@ import type {
   DownloadListItem,
   DownloadRecord,
   DownloadStatus,
+  EditableTrackTags,
   SourceAlbum,
   SourceArtist,
   SourceConfigRecord,
@@ -13,6 +14,9 @@ import type {
   SourcePlaybackState,
   SourcePlaylist,
   SourceTrack,
+  WritebackJobRecord,
+  WritebackJobStatus,
+  WritebackQueueSummary,
 } from '@bitchord/shared/sources';
 
 export const ARTWORK_SCHEME = 'bitchord-artwork';
@@ -58,10 +62,19 @@ interface TrackRow {
   label: string | null;
   copyright: string | null;
   isrc: string | null;
+  upc: string | null;
+  composer: string | null;
+  release_type: string | null;
+  explicit: number | null;
+  comment: string | null;
+  track_total: number | null;
+  disc_total: number | null;
   lyrics: string | null;
   metadata_locked: number;
   tag_sync_status: string | null;
   custom_cover_path: string | null;
+  remote_mod_time: number | null;
+  remote_size: number | null;
 }
 
 interface AlbumRow {
@@ -91,9 +104,27 @@ interface SourceRow {
   last_scanned_at: number | null;
 }
 
-function stableAlbumId(source: SourceId, albumArtist: string, album: string): string {
-  const key = `${source}::${albumArtist.trim().toLowerCase()}::${album.trim().toLowerCase()}`;
+function stableAlbumId(source: SourceId, albumArtist: string, album: string, folderScope?: string): string {
+  const scope = folderScope ? `::${folderScope.trim().toLowerCase()}` : '';
+  const key = `${source}::${albumArtist.trim().toLowerCase()}::${album.trim().toLowerCase()}${scope}`;
   return `alb_${createHash('sha1').update(key).digest('hex').slice(0, 16)}`;
+}
+
+function trackAlbumKey(row: Pick<TrackRow, 'source' | 'album_artist' | 'artist' | 'album' | 'source_path'>): {
+  id: string;
+  albumArtist: string;
+  albumTitle: string;
+} {
+  const albumArtist = row.album_artist || row.artist || 'Unknown Artist';
+  const albumTitle = row.album || 'Unknown Album';
+  const isGenericBucket =
+    /^unknown album$/i.test(albumTitle.trim()) && /^unknown artist$/i.test(albumArtist.trim());
+  const folderScope = isGenericBucket ? dirname(row.source_path.replace(/\\/g, '/')) : undefined;
+  return {
+    id: stableAlbumId(row.source, albumArtist, albumTitle, folderScope),
+    albumArtist,
+    albumTitle,
+  };
 }
 
 function stableArtistId(name: string): string {
@@ -125,10 +156,19 @@ function rowToTrack(row: TrackRow): SourceTrack {
     label: row.label ?? null,
     copyright: row.copyright ?? null,
     isrc: row.isrc ?? null,
+    upc: row.upc ?? null,
+    composer: row.composer ?? null,
+    releaseType: row.release_type ?? null,
+    explicit: row.explicit != null ? Boolean(row.explicit) : null,
+    comment: row.comment ?? null,
+    trackTotal: row.track_total ?? null,
+    discTotal: row.disc_total ?? null,
     lyrics: row.lyrics ?? null,
     metadataLocked: Boolean(row.metadata_locked),
     tagSyncStatus: (row.tag_sync_status as SourceTrack['tagSyncStatus']) ?? null,
     customCoverPath: row.custom_cover_path ?? null,
+    remoteModTime: row.remote_mod_time ?? null,
+    remoteSize: row.remote_size ?? null,
   };
 }
 
@@ -263,6 +303,19 @@ export class LibraryDatabase {
         track_id TEXT PRIMARY KEY,
         liked_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS writeback_queue (
+        id TEXT PRIMARY KEY,
+        track_id TEXT NOT NULL,
+        remote_path TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_writeback_status ON writeback_queue(status);
     `);
 
     const cols = this.db.prepare('PRAGMA table_info(tracks)').all() as unknown as Array<{ name: string }>;
@@ -273,10 +326,19 @@ export class LibraryDatabase {
       ['label', 'TEXT'],
       ['copyright', 'TEXT'],
       ['isrc', 'TEXT'],
+      ['upc', 'TEXT'],
+      ['composer', 'TEXT'],
+      ['release_type', 'TEXT'],
+      ['explicit', 'INTEGER'],
+      ['comment', 'TEXT'],
+      ['track_total', 'INTEGER'],
+      ['disc_total', 'INTEGER'],
       ['lyrics', 'TEXT'],
       ['metadata_locked', 'INTEGER NOT NULL DEFAULT 0'],
       ['tag_sync_status', 'TEXT'],
       ['custom_cover_path', 'TEXT'],
+      ['remote_mod_time', 'INTEGER'],
+      ['remote_size', 'INTEGER'],
     ];
     for (const [col, def] of additions) {
       if (!existingCols.has(col)) {
@@ -414,8 +476,10 @@ export class LibraryDatabase {
         id, title, artist, album, album_artist, track_number, disc_number, year,
         duration, format, bitrate, sample_rate, bit_depth, artwork_path,
         stream_url, source, source_path, size, modified_at,
-        genre, label, copyright, isrc, lyrics, metadata_locked, tag_sync_status, custom_cover_path
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        genre, label, copyright, isrc, upc, composer, release_type, explicit, comment,
+        track_total, disc_total, lyrics, metadata_locked, tag_sync_status, custom_cover_path,
+        remote_mod_time, remote_size
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.title ELSE excluded.title END,
         artist = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.artist ELSE excluded.artist END,
@@ -428,11 +492,20 @@ export class LibraryDatabase {
         label = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.label ELSE excluded.label END,
         copyright = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.copyright ELSE excluded.copyright END,
         isrc = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.isrc ELSE excluded.isrc END,
+        upc = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.upc ELSE excluded.upc END,
+        composer = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.composer ELSE excluded.composer END,
+        release_type = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.release_type ELSE excluded.release_type END,
+        explicit = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.explicit ELSE excluded.explicit END,
+        comment = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.comment ELSE excluded.comment END,
+        track_total = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.track_total ELSE excluded.track_total END,
+        disc_total = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.disc_total ELSE excluded.disc_total END,
         lyrics = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.lyrics ELSE excluded.lyrics END,
         artwork_path = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.artwork_path ELSE excluded.artwork_path END,
         custom_cover_path = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.custom_cover_path ELSE excluded.custom_cover_path END,
         metadata_locked = CASE WHEN tracks.metadata_locked = 1 OR excluded.metadata_locked = 1 THEN 1 ELSE 0 END,
         tag_sync_status = CASE WHEN excluded.metadata_locked = 1 THEN excluded.tag_sync_status ELSE tracks.tag_sync_status END,
+        remote_mod_time = COALESCE(excluded.remote_mod_time, tracks.remote_mod_time),
+        remote_size = COALESCE(excluded.remote_size, tracks.remote_size),
         duration = excluded.duration,
         format = excluded.format,
         bitrate = excluded.bitrate,
@@ -470,10 +543,19 @@ export class LibraryDatabase {
         t.label ?? null,
         t.copyright ?? null,
         t.isrc ?? null,
+        t.upc ?? null,
+        t.composer ?? null,
+        t.releaseType ?? null,
+        t.explicit == null ? null : t.explicit ? 1 : 0,
+        t.comment ?? null,
+        t.trackTotal ?? null,
+        t.discTotal ?? null,
         t.lyrics ?? null,
         t.metadataLocked ? 1 : 0,
         t.tagSyncStatus ?? null,
         t.customCoverPath ?? null,
+        t.remoteModTime ?? null,
+        t.remoteSize ?? null,
       );
     }
   }
@@ -501,9 +583,7 @@ export class LibraryDatabase {
 
     const groups = new Map<string, SourceAlbum>();
     for (const row of rows) {
-      const albumArtist = row.album_artist || row.artist || 'Unknown Artist';
-      const albumTitle = row.album || 'Unknown Album';
-      const id = stableAlbumId(row.source, albumArtist, albumTitle);
+      const { id, albumArtist, albumTitle } = trackAlbumKey(row);
       const existing = groups.get(id);
       if (existing) {
         existing.trackCount += 1;
@@ -570,12 +650,16 @@ export class LibraryDatabase {
     const trackRows = this.db
       .prepare(
         `SELECT * FROM tracks
-         WHERE source = ? AND lower(trim(album)) = lower(trim(?))
-           AND lower(trim(COALESCE(NULLIF(album_artist, ''), artist))) = lower(trim(?))
+         WHERE source = ? AND lower(trim(COALESCE(NULLIF(album, ''), 'Unknown Album'))) = lower(trim(?))
+           AND lower(trim(COALESCE(NULLIF(album_artist, ''), NULLIF(artist, ''), 'Unknown Artist'))) = lower(trim(?))
          ORDER BY disc_number ASC, track_number ASC, title ASC`,
       )
       .all(album.source, album.title, album.artist) as unknown as TrackRow[];
-    return { album, tracks: trackRows.map(rowToTrack) };
+    const filteredRows =
+      /^unknown album$/i.test(album.title.trim()) && /^unknown artist$/i.test(album.artist.trim())
+        ? trackRows.filter((r) => trackAlbumKey(r).id === album.id)
+        : trackRows;
+    return { album, tracks: filteredRows.map(rowToTrack) };
   }
 
   getArtists(): SourceArtist[] {
@@ -1163,5 +1247,267 @@ export class LibraryDatabase {
       )
       .all(Math.max(1, limit)) as unknown as TrackRow[];
     return rows.map(rowToTrack);
+  }
+
+  getAutoplayRecommendations(seedTrackId: string, excludeTrackIds: string[] = [], limit = 12): SourceTrack[] {
+    const seed = this.getTrackById(seedTrackId);
+    const excludeSet = new Set<string>([seedTrackId, ...excludeTrackIds].filter(Boolean));
+    const recentRows = this.db
+      .prepare('SELECT track_id FROM recently_played ORDER BY played_at DESC LIMIT 25')
+      .all() as unknown as Array<{ track_id: string }>;
+    const recentSet = new Set(recentRows.map((r) => r.track_id));
+
+    const allRows = this.db.prepare('SELECT * FROM tracks').all() as unknown as TrackRow[];
+    const available = allRows.filter((r) => !excludeSet.has(r.id));
+    if (available.length === 0) return [];
+
+    const nonRecent = available.filter((r) => !recentSet.has(r.id));
+    const pool = nonRecent.length >= limit ? nonRecent : [...nonRecent, ...available.filter((r) => recentSet.has(r.id))];
+
+    const seedGenre = seed?.genre?.trim().toLowerCase() || '';
+    const seedAlbumArtist = seed?.albumArtist?.trim().toLowerCase() || '';
+    const seedArtist = seed?.artist?.trim().toLowerCase() || '';
+    const seedYear = seed?.year ?? null;
+
+    const shuffle = <T,>(arr: T[]): T[] => {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j]!, arr[i]!];
+      }
+      return arr;
+    };
+
+    const tier1: TrackRow[] = [];
+    const tier2: TrackRow[] = [];
+    const tier3: TrackRow[] = [];
+
+    for (const row of pool) {
+      const rGenre = row.genre?.trim().toLowerCase() || '';
+      const rAlbumArtist = row.album_artist?.trim().toLowerCase() || '';
+      const rArtist = row.artist?.trim().toLowerCase() || '';
+
+      const matchesGenre = Boolean(seedGenre && rGenre && rGenre === seedGenre);
+      const matchesArtist = Boolean(
+        (seedAlbumArtist && (rAlbumArtist === seedAlbumArtist || rArtist === seedAlbumArtist)) ||
+          (seedArtist && (rArtist === seedArtist || rAlbumArtist === seedArtist)),
+      );
+      if (matchesGenre || matchesArtist) {
+        tier1.push(row);
+      } else if (seedYear && row.year && Math.abs(row.year - seedYear) <= 3) {
+        tier2.push(row);
+      } else {
+        tier3.push(row);
+      }
+    }
+
+    const ordered = [...shuffle(tier1), ...shuffle(tier2), ...shuffle(tier3)];
+    return ordered.slice(0, Math.max(1, limit)).map(rowToTrack);
+  }
+
+  rebuildLibraryCache(): { preservedLocked: number; clearedUnlocked: number } {
+    this.db.exec('BEGIN');
+    try {
+      const lockedRow = this.db
+        .prepare(
+          `SELECT COUNT(*) as cnt FROM tracks
+           WHERE metadata_locked = 1
+              OR tag_sync_status = 'pending'
+              OR id IN (SELECT track_id FROM writeback_queue WHERE status IN ('pending', 'in_progress', 'conflict', 'failed'))`,
+        )
+        .get() as { cnt: number } | undefined;
+      const preservedLocked = Number(lockedRow?.cnt ?? 0);
+
+      const delInfo = this.db
+        .prepare(
+          `DELETE FROM tracks
+           WHERE metadata_locked = 0
+             AND COALESCE(tag_sync_status, '') != 'pending'
+             AND id NOT IN (SELECT track_id FROM writeback_queue WHERE status IN ('pending', 'in_progress', 'conflict', 'failed'))`,
+        )
+        .run();
+      const clearedUnlocked = Number(delInfo.changes ?? 0);
+
+      this.rebuildAlbums();
+      this.db.exec('COMMIT');
+      return { preservedLocked, clearedUnlocked };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // ---- Persistent Tag Writeback Queue -----------------------------------------
+
+  enqueueWritebackBatch(
+    items: Array<{ track: SourceTrack; remotePath: string; edits: EditableTrackTags }>,
+  ): WritebackJobRecord[] {
+    if (items.length === 0) return [];
+    const now = Date.now();
+    const out: WritebackJobRecord[] = [];
+    this.db.exec('BEGIN');
+    try {
+      this.insertTracksInternal(items.map((i) => i.track));
+      this.rebuildAlbums();
+
+      const findPending = this.db.prepare(
+        "SELECT id FROM writeback_queue WHERE track_id = ? AND status = 'pending' LIMIT 1",
+      );
+      const updateExisting = this.db.prepare(
+        'UPDATE writeback_queue SET remote_path = ?, payload_json = ?, updated_at = ?, last_error = NULL WHERE id = ?',
+      );
+      const insertNew = this.db.prepare(
+        `INSERT INTO writeback_queue (id, track_id, remote_path, payload_json, status, attempts, last_error, updated_at)
+         VALUES (?, ?, ?, ?, 'pending', 0, NULL, ?)`,
+      );
+
+      for (const item of items) {
+        const existing = findPending.get(item.track.id) as { id: string } | undefined;
+        const payload = JSON.stringify(item.edits);
+        if (existing) {
+          // Coalesce/debounce multiple edits to the same pending track
+          updateExisting.run(item.remotePath, payload, now, existing.id);
+          out.push({
+            id: existing.id,
+            trackId: item.track.id,
+            remotePath: item.remotePath,
+            status: 'pending',
+            attempts: 0,
+            lastError: null,
+            updatedAt: now,
+          });
+        } else {
+          const id = `wb_${createHash('sha1').update(`${item.track.id}:${now}:${Math.random()}`).digest('hex').slice(0, 14)}`;
+          insertNew.run(id, item.track.id, item.remotePath, payload, now);
+          out.push({
+            id,
+            trackId: item.track.id,
+            remotePath: item.remotePath,
+            status: 'pending',
+            attempts: 0,
+            lastError: null,
+            updatedAt: now,
+          });
+        }
+      }
+      this.db.exec('COMMIT');
+      return out;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  resetInterruptedWritebacks(): number {
+    const info = this.db
+      .prepare("UPDATE writeback_queue SET status = 'pending', updated_at = ? WHERE status = 'in_progress'")
+      .run(Date.now());
+    return Number(info.changes ?? 0);
+  }
+
+  claimNextPendingWriteback(): { job: WritebackJobRecord; edits: EditableTrackTags } | null {
+    this.db.exec('BEGIN');
+    try {
+      const row = this.db
+        .prepare("SELECT * FROM writeback_queue WHERE status = 'pending' ORDER BY updated_at ASC LIMIT 1")
+        .get() as
+        | {
+            id: string;
+            track_id: string;
+            remote_path: string;
+            payload_json: string;
+            status: string;
+            attempts: number;
+            last_error: string | null;
+            updated_at: number;
+          }
+        | undefined;
+      if (!row) {
+        this.db.exec('COMMIT');
+        return null;
+      }
+      const now = Date.now();
+      this.db
+        .prepare("UPDATE writeback_queue SET status = 'in_progress', updated_at = ? WHERE id = ?")
+        .run(now, row.id);
+      this.db.exec('COMMIT');
+      let edits: EditableTrackTags = {};
+      try {
+        edits = JSON.parse(row.payload_json) as EditableTrackTags;
+      } catch {
+        edits = {};
+      }
+      return {
+        job: {
+          id: row.id,
+          trackId: row.track_id,
+          remotePath: row.remote_path,
+          status: 'in_progress',
+          attempts: row.attempts,
+          lastError: row.last_error,
+          updatedAt: now,
+        },
+        edits,
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  updateWritebackJob(
+    id: string,
+    patch: { status: WritebackJobStatus; attempts?: number; lastError?: string | null },
+  ): void {
+    const now = Date.now();
+    if (patch.attempts !== undefined) {
+      this.db
+        .prepare('UPDATE writeback_queue SET status = ?, attempts = ?, last_error = ?, updated_at = ? WHERE id = ?')
+        .run(patch.status, patch.attempts, patch.lastError ?? null, now, id);
+    } else {
+      this.db
+        .prepare('UPDATE writeback_queue SET status = ?, last_error = ?, updated_at = ? WHERE id = ?')
+        .run(patch.status, patch.lastError ?? null, now, id);
+    }
+  }
+
+  retryFailedWritebacks(): number {
+    const info = this.db
+      .prepare("UPDATE writeback_queue SET status = 'pending', attempts = 0, last_error = NULL, updated_at = ? WHERE status IN ('failed', 'conflict')")
+      .run(Date.now());
+    return Number(info.changes ?? 0);
+  }
+
+  getWritebackSummary(limit = 50): WritebackQueueSummary {
+    const counts = this.db
+      .prepare('SELECT status, COUNT(*) as cnt FROM writeback_queue GROUP BY status')
+      .all() as unknown as Array<{ status: string; cnt: number }>;
+    const byStatus = new Map(counts.map((c) => [c.status, Number(c.cnt)]));
+    const rows = this.db
+      .prepare('SELECT * FROM writeback_queue ORDER BY updated_at DESC LIMIT ?')
+      .all(limit) as unknown as Array<{
+      id: string;
+      track_id: string;
+      remote_path: string;
+      status: string;
+      attempts: number;
+      last_error: string | null;
+      updated_at: number;
+    }>;
+    return {
+      pending: byStatus.get('pending') ?? 0,
+      inProgress: byStatus.get('in_progress') ?? 0,
+      synced: byStatus.get('synced') ?? 0,
+      failed: byStatus.get('failed') ?? 0,
+      conflict: byStatus.get('conflict') ?? 0,
+      jobs: rows.map((r) => ({
+        id: r.id,
+        trackId: r.track_id,
+        remotePath: r.remote_path,
+        status: r.status as WritebackJobStatus,
+        attempts: r.attempts,
+        lastError: r.last_error,
+        updatedAt: r.updated_at,
+      })),
+    };
   }
 }

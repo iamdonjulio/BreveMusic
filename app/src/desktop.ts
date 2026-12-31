@@ -19,6 +19,7 @@ import type {
   SourcePlaybackState,
   SourcePlaylist,
   SourceTrack,
+  WritebackQueueSummary,
 } from '@bitchord/shared/sources';
 import type { Track } from '@/data/music/types';
 import type { QueueSource } from '@/playback/queue/timeline';
@@ -312,6 +313,9 @@ interface DesktopApi {
     isLiked?(trackId: string): Promise<boolean>;
     setLiked?(trackId: string, liked: boolean): Promise<boolean>;
     likedIds?(): Promise<string[]>;
+    autoplayRecommendations?(seedTrackId: string, excludeIds?: string[], limit?: number): Promise<SourceTrack[]>;
+    rebuildCache?(): Promise<{ preservedLocked: number; clearedUnlocked: number; results: ScanResult[]; cancelled?: boolean } | null>;
+    cancelScan?(): Promise<boolean>;
     onScanProgress(callback: (progress: ScanProgress) => void): () => void;
   };
   /** SQLite-backed cloud-to-local download queue & offline files (desktop/src/downloads/manager.ts). */
@@ -335,6 +339,9 @@ interface DesktopApi {
     save(trackId: string, edits: EditableTrackTags): Promise<SaveTrackTagsResult>;
     saveAlbum?(req: SaveAlbumTagsRequest): Promise<SaveAlbumTagsResult>;
     enrich?(req: EnrichTagsRequest): Promise<EnrichTagsResult>;
+    writebackStatus?(): Promise<WritebackQueueSummary>;
+    retryWritebacks?(): Promise<number>;
+    onWritebackChange?(callback: (summary: WritebackQueueSummary) => void): () => void;
   };
   /** Rotating diagnostic log (desktop/src/logging/logger.ts). */
   logs?: {

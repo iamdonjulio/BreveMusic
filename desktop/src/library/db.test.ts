@@ -158,4 +158,79 @@ describe('LibraryDatabase (SQLite)', () => {
 
     db.close();
   });
+
+  it('returns deduplicated AutoPlay recommendations prioritized by artist/genre, year, and fallback', () => {
+    const db = makeTempDb();
+    try {
+      db.upsertTracks([
+        sampleTrack({ id: 'seed', sourcePath: 'a/seed.flac', title: 'Seed', artist: 'A. R. Rahman', albumArtist: 'A. R. Rahman', genre: 'Soundtrack', year: 2016 }),
+        sampleTrack({ id: 'same-art', sourcePath: 'a/same-art.flac', title: 'Same Artist', artist: 'A. R. Rahman', albumArtist: 'A. R. Rahman', genre: 'Pop', year: 2005 }),
+        sampleTrack({ id: 'same-year', sourcePath: 'a/same-year.flac', title: 'Same Year', artist: 'Other', albumArtist: 'Other', genre: 'Jazz', year: 2015 }),
+        sampleTrack({ id: 'excluded', sourcePath: 'a/excluded.flac', title: 'Already Queued', artist: 'A. R. Rahman', albumArtist: 'A. R. Rahman', year: 2016 }),
+        sampleTrack({ id: 'recent', sourcePath: 'a/recent.flac', title: 'Recently Played', artist: 'A. R. Rahman', albumArtist: 'A. R. Rahman', genre: 'Soundtrack', year: 2016 }),
+      ]);
+      db.recordPlay('recent');
+
+      const recs = db.getAutoplayRecommendations('seed', ['excluded'], 2);
+      expect(recs.map((r) => r.id)).toEqual(['same-art', 'same-year']);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('rebuilds library cache while preserving playlists, likes, play history, and locked/pending tracks', () => {
+    const db = makeTempDb();
+    try {
+      db.upsertTracks([
+        sampleTrack({ id: 'unlocked', sourcePath: 'a/unlocked.flac', title: 'Unlocked', metadataLocked: false }),
+        sampleTrack({ id: 'locked', sourcePath: 'a/locked.flac', title: 'Locked Edit', metadataLocked: true }),
+        sampleTrack({ id: 'pending', sourcePath: 'a/pending.flac', title: 'Pending Sync', metadataLocked: true, tagSyncStatus: 'pending' }),
+      ]);
+      const pl = db.createPlaylist('Favorites', ['locked']);
+      db.setTrackLiked('locked', true);
+      db.recordPlay('locked');
+
+      const stats = db.rebuildLibraryCache();
+      expect(stats.clearedUnlocked).toBe(1);
+      expect(stats.preservedLocked).toBe(2);
+      expect(db.getTrackById('unlocked')).toBeNull();
+      expect(db.getTrackById('locked')?.title).toBe('Locked Edit');
+      expect(db.getTrackById('pending')?.tagSyncStatus).toBe('pending');
+      expect(db.getPlaylistDetail(pl.id)?.tracks).toHaveLength(1);
+      expect(db.isTrackLiked('locked')).toBe(true);
+      expect(db.getRecentlyPlayed()).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('preserves tracks with unresolved writeback_queue jobs during rebuildLibraryCache even if tagSyncStatus is null', () => {
+    const db = makeTempDb();
+    try {
+      const wbTrack = sampleTrack({
+        id: 'wb_only',
+        sourcePath: 'a/wb.flac',
+        title: 'Writeback Only',
+        metadataLocked: false,
+        tagSyncStatus: null,
+      });
+      const unlocked = sampleTrack({
+        id: 'unlocked_2',
+        sourcePath: 'a/unlocked2.flac',
+        title: 'Unlocked',
+        metadataLocked: false,
+        tagSyncStatus: null,
+      });
+      db.upsertTracks([unlocked]);
+      db.enqueueWritebackBatch([{ track: wbTrack, remotePath: wbTrack.sourcePath, edits: { title: 'Writeback Only' } }]);
+
+      const stats = db.rebuildLibraryCache();
+      expect(stats.clearedUnlocked).toBe(1);
+      expect(stats.preservedLocked).toBe(1);
+      expect(db.getTrackById('unlocked_2')).toBeNull();
+      expect(db.getTrackById('wb_only')?.title).toBe('Writeback Only');
+    } finally {
+      db.close();
+    }
+  });
 });

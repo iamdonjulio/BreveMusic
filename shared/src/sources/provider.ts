@@ -37,3 +37,44 @@ export interface SourceProvider {
   /** Verifies whether the source backend is reachable and ready. */
   healthCheck(): Promise<SourceHealth>;
 }
+
+export type LibraryProviderKind = 'local' | 'rclone' | 'jellyfin' | 'webdav' | 'smb';
+
+export interface LibraryEntryStat {
+  size: number;
+  modTimeMs: number | null;
+  etag?: string | null;
+}
+
+export interface LibraryStreamHandle {
+  url: string;
+  headers?: Record<string, string>;
+  abort?: () => void;
+}
+
+/**
+ * Minimal, source-agnostic provider contract covering list/scan, stream URL/abort,
+ * stat (mod_time/size), and optional temp-file writeback so Jellyfin, WebDAV/HTTPS,
+ * SMB, rclone, and local folders can plug in cleanly.
+ */
+export interface LibraryProvider {
+  readonly id: SourceId;
+  readonly kind: LibraryProviderKind;
+  readonly name: string;
+
+  /** Lists or scans tracks for SQLite indexing (supports AbortSignal). */
+  scan(context?: SourceScanContext): Promise<SourceScanResult>;
+
+  /** Resolves a stream URL (and optional headers/abort hook) for playback. */
+  resolveStream(track: SourceTrack, signal?: AbortSignal): Promise<LibraryStreamHandle>;
+
+  /** Returns current size / mod_time for incremental sync and writeback conflict checks. */
+  stat?(sourcePath: string, signal?: AbortSignal): Promise<LibraryEntryStat | null>;
+
+  /** Optional temp-file writeback hooks (download to temp, upload from temp). */
+  pullToTemp?(sourcePath: string, destTempPath: string, signal?: AbortSignal): Promise<void>;
+  pushFromTemp?(localTempPath: string, sourcePath: string, signal?: AbortSignal): Promise<void>;
+
+  /** Lightweight reachability check without spawning unconfigured external binaries. */
+  healthCheck(): Promise<SourceHealth>;
+}

@@ -1,4 +1,4 @@
-import type { ScanProgress, ScanResult, SourceId } from '@bitchord/shared/sources';
+import type { ScanProgress, ScanResult, SourceId, WritebackQueueSummary } from '@bitchord/shared/sources';
 import {
   ChevronDown,
   ChevronRight,
@@ -20,6 +20,7 @@ import { useEffect, useState } from 'react';
 import { PageHeader } from '@/components/PageHeader';
 import { desktop } from '@/desktop';
 import { queryClient } from '@/lib/queryClient';
+import { toast } from '@/state/toast';
 import { Toggle } from './IntegrationSettings';
 import { settingsUi } from './settingsStyles';
 
@@ -73,8 +74,8 @@ function formatScanSummary(res: ScanResult): string {
 }
 
 function formatProgressText(progress: ScanProgress): string {
-  if (progress.phase === 'listing') return 'Listing files…';
-  return `Indexing ${progress.scanned}/${progress.total}${progress.currentPath ? ` · ${progress.currentPath}` : ''}`;
+  if (progress.phase === 'listing') return 'Checking your music folder…';
+  return `Scanning ${progress.scanned} of ${progress.total} songs...`;
 }
 
 function draftsFromSources(sources: RcloneSourceEntry[]): Record<string, SourceDraft> {
@@ -113,9 +114,11 @@ export default function SourcesSettingsPage() {
 
   // ---- Shared scan/busy state ---------------------------------------------------
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   const [scanningBySource, setScanningBySource] = useState<Record<string, boolean>>({});
   const [progressBySource, setProgressBySource] = useState<Record<string, ScanProgress>>({});
   const [resultsBySource, setResultsBySource] = useState<Record<string, ScanResult>>({});
+  const [writeback, setWriteback] = useState<WritebackQueueSummary | null>(null);
 
   const refreshRcloneList = async () => {
     const list = await desktop?.rclone?.listSources();
@@ -136,6 +139,12 @@ export default function SourcesSettingsPage() {
         setLocalSyncOnLaunch(Boolean(cfg.syncOnLaunch));
       });
     }
+
+    const metaApi = desktop?.metadata;
+    if (metaApi?.writebackStatus) {
+      void metaApi.writebackStatus().then((summary) => setWriteback(summary));
+    }
+    const unsubWriteback = metaApi?.onWritebackChange?.((summary) => setWriteback(summary));
 
     if (desktop?.cloudDownloads) {
       void desktop.cloudDownloads.getDir().then((dir) => {
@@ -175,6 +184,7 @@ export default function SourcesSettingsPage() {
     return () => {
       unsubStatuses?.();
       unsubScan?.();
+      unsubWriteback?.();
     };
   }, []);
 
@@ -320,10 +330,15 @@ export default function SourcesSettingsPage() {
   };
 
   const handleToggleRcloneStartStop = async (src: RcloneSourceEntry) => {
-    if (!desktop?.rclone || busyKey) return;
+    const running = src.status.state === 'running' || src.status.state === 'starting';
+    if (!desktop?.rclone) return;
+    if (busyKey && !running) return;
+    if (running && (busyKey === 'rebuild-cache' || scanningBySource[src.id])) {
+      setCancelling(true);
+      await desktop.library?.cancelScan?.();
+    }
     setBusyKey(`rcl-power:${src.id}`);
     try {
-      const running = src.status.state === 'running' || src.status.state === 'starting';
       if (running) {
         const st = await desktop.rclone.stopSource(src.id);
         setRcloneSources((prev) =>
@@ -333,6 +348,7 @@ export default function SourcesSettingsPage() {
         await persistRcloneSource(src, { enabled: true });
       }
     } finally {
+      setCancelling(false);
       setBusyKey(null);
     }
   };
@@ -686,7 +702,18 @@ export default function SourcesSettingsPage() {
                             <span className={settingsUi.dot} title="Running" aria-hidden="true" />
                           )}
                         </span>
-                        <span className={`${settingsUi.rowDetail} truncate`}>
+                        <span
+                          className={`${settingsUi.rowDetail} truncate`}
+                          title={
+                            isScanning && progress
+                              ? formatProgressText(progress)
+                              : src.status.state === 'error' && src.status.error
+                                ? `${src.remote} · ${src.status.error}`
+                                : lastResult
+                                  ? `${src.remote} · ${formatScanSummary(lastResult)}`
+                                  : `${src.remote} · 127.0.0.1:${src.status.port ?? src.port} · ${STATUS_LABEL[src.status.state]}`
+                          }
+                        >
                           {isScanning && progress
                             ? formatProgressText(progress)
                             : src.status.state === 'error' && src.status.error
@@ -702,7 +729,7 @@ export default function SourcesSettingsPage() {
                       <button
                         type="button"
                         className={settingsUi.inlineButton}
-                        disabled={busyKey !== null}
+                        disabled={cancelling || (busyKey !== null && !isRunning)}
                         title={isRunning ? 'Stop rclone server' : 'Start rclone server'}
                         onClick={() => void handleToggleRcloneStartStop(src)}
                       >
@@ -833,30 +860,36 @@ export default function SourcesSettingsPage() {
                         />
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                        <button
-                          type="button"
-                          className={settingsUi.secondaryButton}
-                          disabled={busyKey !== null || isScanning}
-                          title="Restart this rclone server to flush directory cache and rescan all files"
-                          onClick={() => void handleScanRclone(src, true)}
-                        >
-                          <span className="inline-flex items-center gap-1.5">
-                            <RotateCcw size={14} />
-                            Force Rescan
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className={settingsUi.primaryButton}
-                          disabled={busyKey !== null || isScanning}
-                          onClick={() => void handleScanRclone(src, false)}
-                        >
-                          <span className="inline-flex items-center gap-1.5">
-                            <RefreshCw size={14} className={isScanning ? 'animate-spin' : ''} />
-                            {isScanning ? 'Scanning…' : 'Scan / Refresh Library'}
-                          </span>
-                        </button>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <span className="text-[12px] text-secondary">
+                          Checks for new or changed songs. Skips files already in your library.
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            className={settingsUi.secondaryButton}
+                            disabled={busyKey !== null || isScanning}
+                            title="Re-check all files from scratch"
+                            onClick={() => void handleScanRclone(src, true)}
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <RotateCcw size={14} />
+                              Force Rescan
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className={settingsUi.primaryButton}
+                            disabled={busyKey !== null || isScanning}
+                            title="Checks for new or changed songs. Skips files already in your library."
+                            onClick={() => void handleScanRclone(src, false)}
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <RefreshCw size={14} className={isScanning ? 'animate-spin' : ''} />
+                              {isScanning ? 'Scanning…' : 'Scan / Refresh Library'}
+                            </span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -893,6 +926,110 @@ export default function SourcesSettingsPage() {
                 onClick={() => void desktop?.cloudDownloads?.openDir()}
               >
                 Open Folder
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* ---- Cloud Tag Sync ---- */}
+        {writeback && (writeback.pending + writeback.inProgress + writeback.failed + writeback.conflict > 0 || writeback.synced > 0) && (
+          <>
+            <h2 className={settingsUi.sectionHeader}>Cloud Tag Sync</h2>
+            <section className={settingsUi.group}>
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="type-body text-primary">
+                    {writeback.inProgress + writeback.pending > 0
+                      ? `Saving tag edits to cloud files (${writeback.inProgress + writeback.pending} left)...`
+                      : writeback.conflict > 0
+                        ? 'A cloud file changed elsewhere. Review before retrying.'
+                        : writeback.failed > 0
+                          ? "Some edits couldn't upload yet. Click Retry to try again."
+                          : 'All tag edits are saved to your cloud files.'}
+                  </div>
+                  <div className={settingsUi.rowDetail}>
+                    {writeback.jobs.find((j) => j.status === 'failed' || j.status === 'conflict')?.lastError ||
+                      'Your edits appear right away and upload to your cloud files in the background.'}
+                  </div>
+                </div>
+                {writeback.failed + writeback.conflict > 0 && (
+                  <button
+                    type="button"
+                    className={settingsUi.secondaryButton}
+                    onClick={async () => {
+                      const n = await desktop?.metadata?.retryWritebacks?.();
+                      if (n) toast(`Retrying ${n} upload${n === 1 ? '' : 's'}`);
+                    }}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <RotateCcw size={14} />
+                      Retry
+                    </span>
+                  </button>
+                )}
+              </div>
+            </section>
+          </>
+        )}
+
+        {/* ---- Library Cache ---- */}
+        <h2 className={settingsUi.sectionHeader}>Library Cache</h2>
+        <section className={settingsUi.group}>
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="type-body text-primary">Rebuild Library Cache</div>
+              <div className={settingsUi.rowDetail}>
+                Re-reads all unlocked songs to fix wrong lengths or old tags. Keeps your playlists, likes, history, locked edits, and pending uploads safe.
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              {busyKey === 'rebuild-cache' && (
+                <button
+                  type="button"
+                  className={settingsUi.secondaryButton}
+                  disabled={cancelling}
+                  onClick={async () => {
+                    setCancelling(true);
+                    await desktop?.library?.cancelScan?.();
+                  }}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Square size={12} />
+                    {cancelling ? 'Stopping…' : 'Stop'}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                className={settingsUi.secondaryButton}
+                disabled={busyKey !== null || !desktop?.library?.rebuildCache}
+                onClick={async () => {
+                  if (!desktop?.library?.rebuildCache) return;
+                  setBusyKey('rebuild-cache');
+                  setCancelling(false);
+                  try {
+                    const res = await desktop.library.rebuildCache();
+                    await queryClient.invalidateQueries({ queryKey: ['music'] });
+                    if (res) {
+                      const indexed = res.results.reduce((acc, r) => acc + (r?.indexedCount ?? 0), 0);
+                      toast(
+                        res.cancelled
+                          ? `Rebuild stopped (${indexed} tracks indexed)`
+                          : `Rebuilt cache: ${indexed} tracks indexed (${res.preservedLocked} locked preserved)`,
+                      );
+                    }
+                  } catch (err) {
+                    toast(err instanceof Error ? err.message : 'Failed to rebuild cache');
+                  } finally {
+                    setCancelling(false);
+                    setBusyKey(null);
+                  }
+                }}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <RefreshCw size={14} className={busyKey === 'rebuild-cache' ? 'animate-spin' : ''} />
+                  {busyKey === 'rebuild-cache' ? 'Rebuilding…' : 'Rebuild Library Cache'}
+                </span>
               </button>
             </div>
           </div>

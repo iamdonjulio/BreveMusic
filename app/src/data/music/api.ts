@@ -344,8 +344,14 @@ export interface Radio {
   seedIsVideo: boolean;
 }
 
-export async function fetchRadio(_videoId: string): Promise<Radio> {
-  return { candidates: [], seedIsVideo: false };
+export async function fetchRadio(videoId: string, excludeIds: string[] = []): Promise<Radio> {
+  const lib = desktop?.library;
+  if (!lib?.autoplayRecommendations || !videoId) return { candidates: [], seedIsVideo: false };
+  const recs = await lib.autoplayRecommendations(videoId, excludeIds, 12).catch(() => []);
+  return {
+    candidates: recs.map((t) => ({ track: sourceTrackToUiTrack(t), isVideo: false })),
+    seedIsVideo: false,
+  };
 }
 
 export async function fetchTrackLinks(videoId: string): Promise<Track | null> {

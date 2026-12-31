@@ -1294,7 +1294,9 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
     saveSettings(get());
     if (autoplay) void refillAutoplay(true);
     else {
-      // Turning it off takes the radio out of what's to come.
+      // Turning it off stops any pending refill and takes the radio out of what's to come.
+      autoplaySeed = null;
+      refilling = null;
       const { queue, index } = get();
       set({ queue: queue.filter((e, i) => i <= index || e.tier !== 'autoplay') });
     }
@@ -1425,11 +1427,18 @@ async function startAt(
 
   const initialTrack = entry.track;
   const initialAliases = entry.aliasVideoIds;
+  // Reset active deck playhead to 0:00 immediately before any async load/stream swap.
+  const currentDeck = decks?.[active];
+  if (currentDeck && !preserveDisplay) {
+    currentDeck.audio.pause();
+    if (currentDeck.audio.currentTime > 0) currentDeck.audio.currentTime = 0;
+  }
   usePlayer.setState((s) => ({
     index: at,
     nowPlaying: preserveDisplay && s.nowPlaying ? s.nowPlaying : hintOf(initialTrack, initialAliases),
     status: 'loading',
     error: null,
+    deck: preserveDisplay ? s.deck : s.deck + 1,
   }));
   updateMediaSession(usePlayer.getState().nowPlaying);
   try {
@@ -1735,7 +1744,8 @@ async function tryPromoteNextPrefetch(plan: { kind: 'index'; queue: QueueEntry[]
  * starts playing is replaced by a new one at the end, rather than the whole
  * station arriving in one burst once the queue has run dry.
  */
-const MAX_QUEUED_AUTOPLAY = 10;
+const MAX_QUEUED_AUTOPLAY = 12;
+const AUTOPLAY_REFILL_THRESHOLD = 3;
 /** How many songs "Start radio" queues (the phone's radio page). */
 const RADIO_LENGTH = 25;
 let refilling: Promise<void> | null = null;
@@ -1752,50 +1762,50 @@ const exhaustedSeeds = new Set<string>();
 function refillAutoplay(force = false, anySeed = false): Promise<void> {
   const { autoplay, repeat, queue, index } = usePlayer.getState();
   if (!autoplay || repeat !== 'off' || index < 0) return Promise.resolve();
-  // A party's AutoPlay goes through the server (party/partySync.ts), never straight onto this queue.
   if (partyHooks?.inParty()) return Promise.resolve();
-  const needed = MAX_QUEUED_AUTOPLAY - queue.slice(index + 1).filter((e) => e.tier === 'autoplay').length;
-  if (needed <= 0) return Promise.resolve();
-  // Seeded from the playing track (loadAutoplayForCurrentTrack), not the queue's tail.
+  const remainingUpcoming = queue.length - 1 - index;
+  const remainingAutoplay = queue.slice(index + 1).filter((e) => e.tier === 'autoplay').length;
+  if (!force && remainingUpcoming >= AUTOPLAY_REFILL_THRESHOLD && remainingAutoplay > 0) return Promise.resolve();
+  const needed = Math.max(1, MAX_QUEUED_AUTOPLAY - remainingAutoplay);
+
   const playing = queue[index]?.track;
-  // An addon or disk-only track has no YouTube radio: the latest YouTube track before it seeds instead.
-  const seedable = (id: string) => !exhaustedSeeds.has(id) && !id.startsWith('src:') && !id.startsWith('disk:');
   let seed = playing;
-  if (seed && !seedable(seed.videoId) && (anySeed || seed.videoId.startsWith('src:') || seed.videoId.startsWith('disk:'))) {
+  if (seed && exhaustedSeeds.has(seed.videoId) && anySeed) {
     seed = queue
       .slice(0, index)
       .reverse()
-      .find((e) => seedable(e.track.videoId))?.track;
+      .find((e) => !exhaustedSeeds.has(e.track.videoId))?.track;
   }
   if (!playing || !seed || exhaustedSeeds.has(seed.videoId)) return Promise.resolve();
-  if (!force && autoplaySeed === seed.videoId) return Promise.resolve();
+  if (!force && autoplaySeed === seed.videoId && remainingUpcoming >= AUTOPLAY_REFILL_THRESHOLD) return Promise.resolve();
   autoplaySeed = seed.videoId;
   refilling ??= (async () => {
     try {
       const { fetchRadio } = await import('@/data/music/api');
-      const { candidates, seedIsVideo } = await fetchRadio(seed.videoId);
+      const snapshot = usePlayer.getState();
+      const excludeIds = snapshot.queue.slice(Math.max(0, snapshot.index)).map((e) => e.track.videoId);
+      const { candidates, seedIsVideo } = await fetchRadio(seed.videoId, excludeIds);
       const current = usePlayer.getState();
+      if (!current.autoplay || current.queue[current.index]?.track.videoId !== playing.videoId) {
+        autoplaySeed = null;
+        return;
+      }
+      const existingIds = new Set(current.queue.map((e) => e.track.videoId));
       const extra = extendStation(
         current.queue.map((e) => e.track),
         candidates,
         needed,
-        // Music-only stations stay on catalogue cuts even when a video seeded them.
         seedIsVideo && !musicOnlyActive(),
-      );
+      ).filter((t) => !existingIds.has(t.videoId));
       if (!extra.length) {
         exhaustedSeeds.add(seed.videoId);
         return;
       }
       const source: QueueSource = { title: `${seed.title} Radio`, type: 'radio', id: `RDAMVM${seed.videoId}` };
-      // Still on the same track? One that moved on gets its own top-up.
-      if (current.queue[current.index]?.track.videoId !== playing.videoId || !current.autoplay) {
-        autoplaySeed = null;
-        return;
-      }
       usePlayer.setState({ queue: [...current.queue, ...extra.map((t) => asEntry(t, 'autoplay', source))] });
-      trackLog.i(`AutoPlay added ${extra.length} tracks from ${seed.title}'s radio`, seed.videoId);
+      trackLog.i(`AutoPlay added ${extra.length} tracks from ${seed.title}`, seed.videoId);
     } catch (error) {
-      trackLog.w(`AutoPlay couldn't load the radio: ${String(error)}`, seed.videoId);
+      trackLog.w(`AutoPlay couldn't load recommendations: ${String(error)}`, seed.videoId);
       autoplaySeed = null;
     } finally {
       refilling = null;
@@ -2474,11 +2484,11 @@ function bindElement(deck: Deck, n: number) {
   });
   element.addEventListener('waiting', () => set('buffering'));
   element.addEventListener('ended', () => {
-    if (!inFront() || holding || remote() || deck.engine.isExclusiveActive()) return;
+    if (!inFront() || holding || remote() || deck.engine.isExclusiveActive() || deck.engine.isLoading()) return;
     handleFrontEnded();
   });
   element.addEventListener('timeupdate', () => {
-    if (!inFront()) return;
+    if (!inFront() || deck.engine.isLoading()) return;
     maybeCrossfade();
     ensureAutoplay();
   });

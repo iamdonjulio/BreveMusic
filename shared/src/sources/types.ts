@@ -47,13 +47,22 @@ export interface SourceTrack {
   label?: string | null;
   copyright?: string | null;
   isrc?: string | null;
+  upc?: string | null;
+  composer?: string | null;
+  releaseType?: string | null;
+  explicit?: boolean | null;
+  comment?: string | null;
+  trackTotal?: number | null;
+  discTotal?: number | null;
   lyrics?: string | null;
   /** True when user-edited in Breve so rescans preserve user metadata/artwork. */
   metadataLocked?: boolean;
   /** Background file tag writeback status. */
-  tagSyncStatus?: 'pending' | 'synced' | 'failed' | null;
+  tagSyncStatus?: 'pending' | 'synced' | 'failed' | 'conflict' | null;
   /** Optional custom cover art URI saved by user when file tags cannot be written. */
   customCoverPath?: string | null;
+  remoteModTime?: number | null;
+  remoteSize?: number | null;
 }
 
 /** Album grouping derived from indexed tracks. */
@@ -141,12 +150,19 @@ export interface EditableTrackTags {
   album?: string;
   albumArtist?: string;
   trackNumber?: number | null;
+  trackTotal?: number | null;
   discNumber?: number | null;
+  discTotal?: number | null;
   year?: number | null;
   genre?: string | null;
   label?: string | null;
   copyright?: string | null;
   isrc?: string | null;
+  upc?: string | null;
+  composer?: string | null;
+  releaseType?: string | null;
+  explicit?: boolean | null;
+  comment?: string | null;
   lyrics?: string | null;
   artworkDataUrl?: string | null;
   clearArtwork?: boolean;
@@ -158,14 +174,42 @@ export interface DetailedTrackTags {
   album: string;
   albumArtist: string;
   trackNumber: number | null;
+  trackTotal?: number | null;
   discNumber: number | null;
+  discTotal?: number | null;
   year: number | null;
   genre: string | null;
   label: string | null;
   copyright: string | null;
   isrc: string | null;
+  upc?: string | null;
+  composer?: string | null;
+  releaseType?: string | null;
+  explicit?: boolean | null;
+  comment?: string | null;
   lyrics: string | null;
   artworkDataUrl: string | null;
+}
+
+export type WritebackJobStatus = 'pending' | 'in_progress' | 'synced' | 'failed' | 'conflict';
+
+export interface WritebackJobRecord {
+  id: string;
+  trackId: string;
+  remotePath: string;
+  status: WritebackJobStatus;
+  attempts: number;
+  lastError: string | null;
+  updatedAt: number;
+}
+
+export interface WritebackQueueSummary {
+  pending: number;
+  inProgress: number;
+  synced: number;
+  failed: number;
+  conflict: number;
+  jobs: WritebackJobRecord[];
 }
 
 export interface SaveTrackTagsResult {
@@ -175,6 +219,33 @@ export interface SaveTrackTagsResult {
   warning?: string | null;
 }
 
+export interface AlbumEnrichFields {
+  coverArt?: boolean;
+  albumInfo?: boolean;
+  trackTitles?: boolean;
+  trackArtists?: boolean;
+  trackNumbers?: boolean;
+  title?: boolean;
+  artist?: boolean;
+  album?: boolean;
+  albumArtist?: boolean;
+  year?: boolean;
+  trackNumber?: boolean;
+  trackTotal?: boolean;
+  discNumber?: boolean;
+  discTotal?: boolean;
+  genre?: boolean;
+  isrc?: boolean;
+  lyrics?: boolean;
+  label?: boolean;
+  copyright?: boolean;
+  composer?: boolean;
+  comment?: boolean;
+  releaseType?: boolean;
+  explicit?: boolean;
+  upc?: boolean;
+}
+
 export interface SaveAlbumTagsRequest {
   albumId: string;
   trackIds?: string[];
@@ -182,10 +253,18 @@ export interface SaveAlbumTagsRequest {
   albumArtist?: string | null;
   artist?: string | null;
   year?: number | null;
+  genre?: string | null;
   label?: string | null;
+  copyright?: string | null;
+  upc?: string | null;
+  releaseType?: string | null;
+  trackTotal?: number | null;
+  discTotal?: number | null;
   releaseMbid?: string | null;
   artworkDataUrl?: string | null;
   overwriteLocked?: boolean;
+  fields?: AlbumEnrichFields;
+  tracks?: EnrichTrackEntry[];
 }
 
 export interface SaveAlbumTagsResult {
@@ -197,12 +276,28 @@ export interface SaveAlbumTagsResult {
 
 export type EnrichSource = 'musicbrainz' | 'itunes' | 'deezer';
 
+export interface EnrichTrackEntry {
+  trackNumber: number | null;
+  discNumber: number | null;
+  title: string;
+  artist: string | null;
+  isrc: string | null;
+  durationSec?: number | null;
+  composer?: string | null;
+  explicit?: boolean | null;
+  lyrics?: string | null;
+  comment?: string | null;
+}
+
 export interface EnrichTagsRequest {
   title: string;
   artist?: string | null;
   album?: string | null;
+  isrc?: string | null;
+  provider?: 'auto' | EnrichSource;
   releaseId?: string | null;
   artworkUrl?: string | null;
+  includeTracks?: boolean;
   needArtwork?: boolean;
   needLyrics?: boolean;
 }
@@ -212,9 +307,16 @@ export interface EnrichCandidate {
   source?: EnrichSource;
   title: string;
   artist: string | null;
+  album?: string | null;
   year: string | null;
   format: string | null;
   label: string | null;
+  genre?: string | null;
+  upc?: string | null;
+  releaseType?: string | null;
+  trackTotal?: number | null;
+  discTotal?: number | null;
+  isrc?: string | null;
   artworkUrl: string | null;
   highResArtworkUrl?: string | null;
 }
@@ -237,11 +339,16 @@ export interface EnrichTagsResult {
   statusMessage: string;
   error?: string | null;
   candidates?: EnrichCandidate[];
+  tracks?: EnrichTrackEntry[];
   fields: {
     artist?: string | null;
     album?: string | null;
     year?: string | null;
     label?: string | null;
+    genre?: string | null;
+    upc?: string | null;
+    releaseType?: string | null;
+    isrc?: string | null;
     artworkDataUrl?: string | null;
     lyrics?: string | null;
   };

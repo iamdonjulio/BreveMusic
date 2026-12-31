@@ -10,7 +10,7 @@ import { fetchSongInfo, type SongInfoData } from '@/data/music/songInfo';
 import type { Track } from '@/data/music/types';
 import { usePlayer } from '@/state/player';
 import { copyText } from '@/state/toast';
-import { openEditTags } from './EditTagsDialog';
+import { openEditTags } from './metadataDialogStore';
 import { describeStream } from './NerdStats';
 
 /** Track metadata sheet: local file/source telemetry plus optional MusicBrainz lookup for missing tags. */

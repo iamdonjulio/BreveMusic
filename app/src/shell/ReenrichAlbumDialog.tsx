@@ -1,36 +1,28 @@
-import type { EnrichCandidate } from '@bitchord/shared/sources';
+import type { AlbumEnrichFields, EnrichCandidate, EnrichTrackEntry } from '@bitchord/shared/sources';
 import { Loader2, Search, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { create } from 'zustand';
 import { desktop } from '@/desktop';
+import { closeReenrichAlbum, openReenrichAlbum, type ReenrichAlbumTarget, useReenrichAlbumStore } from './metadataDialogStore';
 import { queryClient } from '@/lib/queryClient';
 import { usePlayer } from '@/state/player';
 import { toast } from '@/state/toast';
+import {
+  COVER_RESIZE_OPTIONS,
+  DEFAULT_ALBUM_FIELDS,
+  GranularFieldSelector,
+  type GranularFieldKey,
+  type MetadataProvider,
+  MetadataSourceSelect,
+  resizeArtworkDataUrl,
+  sourceBadgeLabel,
+} from './MetadataToolkit';
 
-interface ReenrichAlbumTarget {
-  albumId: string;
-  albumTitle: string;
-  albumArtist: string;
-  trackIds: string[];
-}
-
-const useReenrichAlbum = create<{ target: ReenrichAlbumTarget | null }>()(() => ({ target: null }));
-
-export function openReenrichAlbum(target: ReenrichAlbumTarget): void {
-  useReenrichAlbum.setState({ target });
-}
-
-const close = () => useReenrichAlbum.setState({ target: null });
+export { openReenrichAlbum };
+const close = closeReenrichAlbum;
 
 const inputCls =
-  'w-full rounded-lg border border-white/14 bg-white/[0.06] px-2.5 py-1.5 text-[13px] text-white placeholder:text-white/35 focus:border-white/35 focus:outline-none';
-
-function sourceBadgeLabel(source?: EnrichCandidate['source']): string {
-  if (source === 'itunes') return 'iTunes';
-  if (source === 'deezer') return 'Deezer';
-  return 'MB';
-}
+  'w-full rounded-lg border border-white/14 bg-white/[0.06] px-2.5 py-1.5 text-[13px] text-white placeholder:text-white/45 focus:border-white/35 focus:outline-none';
 
 function cleanAlbumQuery(raw: string): string {
   return raw
@@ -49,26 +41,42 @@ function ReenrichAlbumCard({ target }: { target: ReenrichAlbumTarget }) {
   const [albumQuery, setAlbumQuery] = useState(() => cleanAlbumQuery(target.albumTitle));
   const [artistQuery, setArtistQuery] = useState(() => cleanArtistQuery(target.albumArtist));
   const [overwriteLocked, setOverwriteLocked] = useState(false);
+  const [provider, setProvider] = useState<MetadataProvider>('auto');
+  const [targetResizePx, setTargetResizePx] = useState<number>(0);
+  const [fields, setFields] = useState<Record<GranularFieldKey, boolean>>({ ...DEFAULT_ALBUM_FIELDS });
+  const toggleField = (k: GranularFieldKey) =>
+    setFields((prev) => ({ ...prev, [k]: !prev[k] }));
+  const selectAllFields = () => {
+    const next = { ...fields };
+    for (const k of Object.keys(next) as GranularFieldKey[]) next[k] = true;
+    setFields(next);
+  };
+  const selectNoneFields = () => {
+    const next = { ...fields };
+    for (const k of Object.keys(next) as GranularFieldKey[]) next[k] = false;
+    setFields(next);
+  };
   const [searching, setSearching] = useState(false);
   const [applyingId, setApplyingId] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<EnrichCandidate[]>([]);
   const [statusLine, setStatusLine] = useState<string | null>(null);
   const [errorLine, setErrorLine] = useState<string | null>(null);
 
-  const runSearch = useCallback(async (album: string, artist: string) => {
+  const runSearch = useCallback(async (album: string, artist: string, activeProvider: MetadataProvider = provider) => {
     if (!desktop?.metadata?.enrich) return;
     if (!album.trim()) {
-      setStatusLine('Enter an album name to search MusicBrainz.');
+      setStatusLine('Enter an album name to search.');
       return;
     }
     setSearching(true);
     setErrorLine(null);
-    setStatusLine('Searching iTunes, Deezer & MusicBrainz…');
+    setStatusLine('Searching metadata providers…');
     try {
       const res = await desktop.metadata.enrich({
         title: '',
         album: album.trim(),
         artist: artist.trim(),
+        provider: activeProvider,
         needArtwork: false,
         needLyrics: false,
       });
@@ -94,17 +102,23 @@ function ReenrichAlbumCard({ target }: { target: ReenrichAlbumTarget }) {
     setStatusLine(`Applying “${cand.title}” and fetching cover art…`);
     try {
       let artworkDataUrl: string | null = null;
+      let tracklist: EnrichTrackEntry[] = [];
       if (desktop.metadata.enrich) {
         const artRes = await desktop.metadata.enrich({
           title: '',
           album: cand.title,
           artist: cand.artist ?? '',
-          releaseId: !cand.source || cand.source === 'musicbrainz' ? cand.id : null,
+          releaseId: cand.id,
           artworkUrl: cand.highResArtworkUrl ?? cand.artworkUrl,
-          needArtwork: true,
+          includeTracks: fields.trackTitles || fields.trackArtists || fields.trackNumbers || fields.discNumber || fields.isrc,
+          needArtwork: fields.coverArt,
           needLyrics: false,
         });
         artworkDataUrl = artRes.fields.artworkDataUrl ?? null;
+        if (artworkDataUrl && targetResizePx > 0) {
+          artworkDataUrl = await resizeArtworkDataUrl(artworkDataUrl, targetResizePx);
+        }
+        tracklist = artRes.tracks ?? [];
       }
 
       const yearNum = cand.year ? Number.parseInt(cand.year, 10) : null;
@@ -115,10 +129,17 @@ function ReenrichAlbumCard({ target }: { target: ReenrichAlbumTarget }) {
         albumArtist: cand.artist || artistQuery.trim() || null,
         artist: cand.artist || null,
         year: Number.isFinite(yearNum) && yearNum! > 0 ? yearNum : null,
+        genre: cand.genre || (cand.source === 'itunes' ? cand.format : null),
         label: cand.label || null,
+        upc: cand.upc || null,
+        releaseType: cand.releaseType || null,
+        trackTotal: cand.trackTotal ?? null,
+        discTotal: cand.discTotal ?? null,
         releaseMbid: cand.id,
         artworkDataUrl,
         overwriteLocked,
+        fields: fields as AlbumEnrichFields,
+        tracks: tracklist,
       });
 
       const updatedById = new Map(result.tracks.map((t) => [t.id, t]));
@@ -178,8 +199,8 @@ function ReenrichAlbumCard({ target }: { target: ReenrichAlbumTarget }) {
             <h2 id="reenrich-album-title" className="text-[17px] leading-[22px] font-bold tracking-[-0.01em]">
               Re-enrich Album
             </h2>
-            <p className="text-[12px] text-white/55">
-              Apply release metadata & cover to {target.trackIds.length} tracks
+            <p className="text-[12px] text-white/65">
+              Updates album info (cover, year, genre, label) across all tracks while keeping each song&apos;s title, artist, track number, and lyrics separate.
             </p>
           </div>
         </div>
@@ -193,7 +214,7 @@ function ReenrichAlbumCard({ target }: { target: ReenrichAlbumTarget }) {
         </button>
       </div>
 
-      <div className="space-y-3 px-5 py-4">
+      <div className="max-h-[min(560px,calc(100vh-150px))] space-y-3 overflow-y-auto px-5 py-4 [scrollbar-width:thin]">
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-[11px] font-medium text-white/55">Album</label>
@@ -238,6 +259,31 @@ function ReenrichAlbumCard({ target }: { target: ReenrichAlbumTarget }) {
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <MetadataSourceSelect value={provider} onChange={setProvider} disabled={searching || Boolean(applyingId)} />
+            <select
+              value={targetResizePx}
+              onChange={(e) => setTargetResizePx(Number(e.target.value))}
+              className="rounded-lg border border-white/14 bg-[#1c1c1e] px-2 py-1.5 text-[12px] text-white/85 focus:border-white/35 focus:outline-none"
+              title="Resize cover on save"
+            >
+              {COVER_RESIZE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  Resize cover on save: {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <GranularFieldSelector
+          fields={fields}
+          onChange={toggleField}
+          onSelectAll={selectAllFields}
+          onSelectNone={selectNoneFields}
+        />
+
         <label className="flex cursor-pointer items-center gap-2 text-[12px] text-white/75 select-none">
           <input
             type="checkbox"
@@ -259,9 +305,9 @@ function ReenrichAlbumCard({ target }: { target: ReenrichAlbumTarget }) {
           </div>
         )}
 
-        <div className="max-h-64 space-y-1 overflow-y-auto rounded-xl border border-white/12 bg-white/[0.04] p-2 [scrollbar-width:thin]">
+        <div className="max-h-48 space-y-1 overflow-y-auto rounded-xl border border-white/12 bg-white/[0.04] p-2 [scrollbar-width:thin]">
           {candidates.length === 0 && !searching && (
-            <p className="py-6 text-center text-[12px] text-white/45">No release candidates yet</p>
+            <p className="py-6 text-center text-[12px] text-white/60">No release candidates yet</p>
           )}
           {candidates.map((cand) => (
             <button
@@ -286,10 +332,10 @@ function ReenrichAlbumCard({ target }: { target: ReenrichAlbumTarget }) {
                 <Loader2 size={14} className="shrink-0 animate-spin text-white/75" />
               ) : (
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <span className="rounded bg-white/12 px-1.5 py-0.5 text-[10px] font-medium text-white/80">
+                  <span className="rounded-md bg-white/12 px-1.5 py-0.5 text-[10px] font-medium text-white/80">
                     {sourceBadgeLabel(cand.source)}
                   </span>
-                  <span className="font-mono text-[10px] text-white/35">{cand.id.replace(/^(itunes|deezer):/, '').slice(0, 8)}</span>
+                  <span className="font-mono text-[10px] text-white/60">{cand.id.replace(/^(itunes|deezer):/, '').slice(0, 8)}</span>
                 </div>
               )}
             </button>
@@ -301,7 +347,7 @@ function ReenrichAlbumCard({ target }: { target: ReenrichAlbumTarget }) {
 }
 
 export function ReenrichAlbumDialog() {
-  const target = useReenrichAlbum((s) => s.target);
+  const target = useReenrichAlbumStore((s) => s.target);
 
   useEffect(() => {
     if (!target) return;

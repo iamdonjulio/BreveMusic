@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { SourceTrack } from '@bitchord/shared/sources';
 import { LibraryDatabase } from '../library/db';
+import { fallbackMetadataFromPath, resolveTrackDurationSeconds } from '../library/metadata';
 import { createRcloneSource } from '../rclone/config';
 import { isGenericArtistPlaceholder, sanitizeEnrichQueryTerm } from './enrich';
-import { readDetailedTagsFromFile, saveTrackTags, writeTagsToFile } from './writer';
+import { readDetailedTagsFromFile, saveAlbumTags, saveTrackTags, writeTagsToFile } from './writer';
 
 let workDir: string;
 let db: LibraryDatabase;
@@ -163,5 +164,94 @@ describe('Lossless metadata tag writer', () => {
     expect(isGenericArtistPlaceholder('Unknown Artist')).toBe(true);
     expect(isGenericArtistPlaceholder('ACDs')).toBe(true);
     expect(isGenericArtistPlaceholder('A. R. Rahman')).toBe(false);
+  });
+
+  it('strips album-prefixed filenames and fixes 0:24 truncated-chunk duration estimates', () => {
+    const fb = fallbackMetadataFromPath('24 (2016)/24 - 02 - Mei Nigara.wav');
+    expect(fb.trackNumber).toBe(2);
+    expect(fb.title).toBe('Mei Nigara');
+    expect(fb.album).toBe('24');
+
+    // 32 MB 24-bit/48kHz stereo WAV where music-metadata reported ~24s from a 2 MB chunk
+    const wavDur = resolveTrackDurationSeconds(
+      { duration: 24.6, sampleRate: 48000, bitsPerSample: 24, numberOfChannels: 2 },
+      'WAV',
+      32 * 1024 * 1024,
+      2 * 1024 * 1024,
+    );
+    expect(wavDur).toBeGreaterThan(100);
+  });
+
+  it('applies selective fields and per-track artists in saveAlbumTags while preserving unchecked titles', async () => {
+    const mp3Path = join(workDir, 'mei-nigara.mp3');
+    await writeFile(mp3Path, buildMinimalMp3());
+    await writeTagsToFile(mp3Path, { title: 'Original Custom Title', artist: 'Unknown Artist', album: '24' });
+
+    const track: SourceTrack = {
+      id: 'loc_24_2',
+      title: 'Original Custom Title',
+      artist: 'Unknown Artist',
+      album: '24',
+      albumArtist: 'Unknown Artist',
+      trackNumber: 2,
+      discNumber: 1,
+      year: null,
+      duration: 240,
+      format: 'MP3',
+      bitrate: 128,
+      sampleRate: 44100,
+      bitDepth: null,
+      artworkPath: null,
+      streamUrl: 'bitchord-local-src://track/loc_24_2',
+      source: 'local',
+      sourcePath: mp3Path,
+      modifiedAt: Date.now(),
+    };
+    db.upsertTracks([track]);
+    const albumId = db.getAlbums()[0]!.id;
+
+    const res = await saveAlbumTags(
+      db,
+      {
+        albumId,
+        trackIds: ['loc_24_2'],
+        album: '24 (Original Motion Picture Soundtrack)',
+        albumArtist: 'A. R. Rahman',
+        artist: 'A. R. Rahman',
+        year: 2016,
+        fields: {
+          coverArt: false,
+          albumInfo: true,
+          trackTitles: false,
+          trackArtists: true,
+          trackNumbers: false,
+          isrc: true,
+        },
+        tracks: [
+          {
+            trackNumber: 2,
+            discNumber: 1,
+            title: 'Mei Nigara (Enriched)',
+            artist: 'Sid Sriram, Sanah Moidutty, Jonita Gandhi',
+            isrc: 'INS171600123',
+          },
+        ],
+      },
+      { background: false },
+    );
+
+    expect(res.updatedCount).toBe(1);
+    const saved = db.getTrackById('loc_24_2')!;
+    expect(saved.title).toBe('Original Custom Title');
+    expect(saved.artist).toBe('Sid Sriram, Sanah Moidutty, Jonita Gandhi');
+    expect(saved.albumArtist).toBe('A. R. Rahman');
+    expect(saved.isrc).toBe('INS171600123');
+    expect(saved.year).toBe(2016);
+
+    const fileTags = await readDetailedTagsFromFile(mp3Path);
+    expect(fileTags.title).toBe('Original Custom Title');
+    expect(fileTags.artist).toContain('Sid Sriram');
+    expect(fileTags.albumArtist).toBe('A. R. Rahman');
+    expect(fileTags.isrc).toBe('INS171600123');
   });
 });

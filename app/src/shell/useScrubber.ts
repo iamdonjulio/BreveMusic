@@ -61,12 +61,20 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
     let lastMixActive = false;
     const reducedMotion = prefersReducedMotion();
     const draw = () => {
-      const duration =
-        audio && Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (nowPlaying?.durationSec ?? 0);
+      const isLoading = status === 'loading';
+      const duration = isLoading
+        ? 0
+        : audio && Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : (nowPlaying?.durationSec ?? 0);
       // during a loop mix the element is paused under the decks: the mix's own playhead
       const head = getPlayhead();
       const paused = head?.paused ?? audio?.paused ?? true;
-      const time = dragging !== null && duration > 0 ? dragging * duration : (head?.sec ?? audio?.currentTime ?? 0);
+      const time = isLoading
+        ? 0
+        : dragging !== null && duration > 0
+          ? dragging * duration
+          : (head?.sec ?? audio?.currentTime ?? 0);
       const base = Math.min(1, Math.max(0, duration > 0 ? time / duration : 0));
       // An Automix blend reports its beat; a plain crossfade has none, so the pulse
       // breathes freely while it steps. A cancelled or failed fade stops feeding it.
@@ -111,12 +119,12 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
         }
         lastMixActive = mix.active;
       }
-      const nextElapsed = clock(time);
+      const nextElapsed = isLoading || duration <= 0 ? '0:00' : clock(time);
       if (elapsed.current && nextElapsed !== lastElapsed) {
         lastElapsed = nextElapsed;
         elapsed.current.textContent = nextElapsed;
       }
-      const nextRemaining = `-${clock((duration || 0) - time)}`;
+      const nextRemaining = isLoading || duration <= 0 ? '0:00' : `-${clock(Math.max(0, duration - time))}`;
       if (remaining.current && nextRemaining !== lastRemaining) {
         lastRemaining = nextRemaining;
         remaining.current.textContent = nextRemaining;

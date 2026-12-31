@@ -102,6 +102,18 @@ export async function streamForKey(
 
 export async function warmAddonSearch(_meta: TrackMeta): Promise<void> {}
 
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise.finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    }),
+    new Promise<T>((resolve) => {
+      timer = setTimeout(() => resolve(fallback), ms);
+    }),
+  ]);
+}
+
 export interface LoadOptions {
   startSec?: number;
   autoplay?: boolean;
@@ -129,6 +141,8 @@ export class YouTubeEngine {
   private exclusivePaused = true;
   private exclusiveDurationSec = 0;
   private loading = false;
+  private loadRequestId = 0;
+  private activeAbort: AbortController | null = null;
 
   constructor(audio: HTMLAudioElement) {
     this.audio = audio;
@@ -209,11 +223,17 @@ export class YouTubeEngine {
   }
 
   async stop(): Promise<void> {
+    if (this.activeAbort && !this.activeAbort.signal.aborted) {
+      void desktop?.logs?.write?.('INFO', 'playback', 'abort/cleanup active stream');
+    }
+    this.activeAbort?.abort();
+    this.activeAbort = null;
     if (this.exclusiveActive) {
       this.clearExclusiveSession();
       await releaseExclusiveSession();
     }
     this.audio.pause();
+    this.audio.currentTime = 0;
     this.audio.removeAttribute('src');
     this.audio.load();
   }
@@ -222,25 +242,94 @@ export class YouTubeEngine {
     const startSec = options.startSec ?? 0;
     const autoplay = options.autoplay ?? true;
     const meta = options.meta;
+    const reqId = ++this.loadRequestId;
+    const t0 = performance.now();
 
     this.loading = true;
     try {
+      // Stop any previous track BEFORE creating this load's AbortController so stop()
+      // does not abort the incoming load.
       await this.stop();
-      clearExclusiveFallbackReason();
-
-      const local = await resolveLocalDownload(videoId);
-      const resolved = !local ? await desktop?.library?.resolveStream?.(videoId).catch(() => null) : null;
-      const libraryTrack = await desktop?.library?.track(videoId).catch(() => null);
-      const playableUrl = local?.url ?? resolved?.url ?? libraryTrack?.streamUrl ?? '';
-      const isLocalPlayback = Boolean(local || resolved?.isLocal);
-      const localFilePath =
-        local?.path ?? resolved?.localPath ?? (libraryTrack?.source === 'local' ? libraryTrack.sourcePath : null);
-
-      if (!playableUrl) {
-        throw new Error('No audio source configured for this track yet.');
+      if (reqId !== this.loadRequestId) {
+        const err = new Error('Track load superseded');
+        err.name = 'SupersededError';
+        throw err;
       }
 
-      const wantExclusive = options.allowExclusive !== false && (await isExclusiveAudioRequested());
+      const ac = new AbortController();
+      this.activeAbort = ac;
+
+      const assertCurrent = () => {
+        if (reqId !== this.loadRequestId || ac.signal.aborted) {
+          const err = new Error('Track load superseded');
+          err.name = 'SupersededError';
+          throw err;
+        }
+      };
+
+      clearExclusiveFallbackReason();
+
+      let resolveTimedOut = false;
+      const [local, resolved, wantExclusive] = await Promise.all([
+        withTimeout(resolveLocalDownload(videoId).catch(() => null), 800, null),
+        withTimeout(
+          desktop?.library?.resolveStream?.(videoId).catch(() => null) ?? Promise.resolve(null),
+          5000,
+          null,
+        ).then((r) => {
+          if (r === null && desktop?.library?.resolveStream) resolveTimedOut = true;
+          return r;
+        }),
+        options.allowExclusive !== false
+          ? withTimeout(isExclusiveAudioRequested().catch(() => false), 600, false)
+          : Promise.resolve(false),
+      ]);
+      assertCurrent();
+
+      let playableUrl = local?.url?.trim() || resolved?.url?.trim() || '';
+      let libraryTrack = null;
+      // Never fall back to a stale persisted streamUrl when desktop.library.resolveStream
+      // is available and reported no live/reachable stream.
+      if (!playableUrl && !resolveTimedOut && !desktop?.library?.resolveStream) {
+        libraryTrack = await desktop?.library?.track(videoId).catch(() => null);
+        assertCurrent();
+        playableUrl = libraryTrack?.streamUrl?.trim() || '';
+      }
+      const isLocalPlayback = Boolean(local || resolved?.isLocal);
+      const localFilePath = local?.path ?? resolved?.localPath ?? null;
+
+      let scheme = '';
+      if (playableUrl) {
+        try {
+          scheme = new URL(playableUrl).protocol;
+        } catch {
+          scheme = '';
+        }
+      }
+      const validScheme =
+        scheme === 'http:' ||
+        scheme === 'https:' ||
+        scheme === 'bitchord-local:' ||
+        scheme === 'file:' ||
+        scheme === 'blob:';
+
+      if (!playableUrl || !validScheme) {
+        const reason = resolveTimedOut
+          ? 'Stream resolution timed out'
+          : !playableUrl
+            ? 'No playable audio URL available (check Sources settings)'
+            : `Unsupported audio URL scheme "${scheme || 'invalid'}"`;
+        void desktop?.logs?.write?.('ERROR', 'playback', `abort-play track=${videoId} src="${playableUrl}" reason=${reason}`);
+        throw new Error(reason);
+      }
+
+      void desktop?.logs?.write?.(
+        'INFO',
+        'playback',
+        `play-ready track=${videoId} scheme=${scheme} local=${isLocalPlayback} src=${playableUrl}`,
+      );
+
+      assertCurrent();
       if (wantExclusive) {
         const res = localFilePath
           ? await startExclusiveForLocal(localFilePath, startSec, autoplay)
@@ -286,15 +375,28 @@ export class YouTubeEngine {
         }
       }
 
+      const onFirstByte = () => {
+        const ms = Math.round(performance.now() - t0);
+        void desktop?.logs?.write?.('INFO', 'playback', `first-byte track=${videoId} elapsedMs=${ms}`);
+      };
+      this.audio.addEventListener('loadeddata', onFirstByte, { once: true, signal: ac.signal });
+
       this.audio.src = playableUrl;
       if (startSec > 0) this.audio.currentTime = startSec;
       if (autoplay) {
         try {
           await this.audio.play();
+          assertCurrent();
           void desktop?.library?.recordPlay?.(videoId).then(() => {
             void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'recent'] });
           });
         } catch (playErr) {
+          this.audio.removeEventListener('loadeddata', onFirstByte);
+          if (reqId !== this.loadRequestId || ac.signal.aborted) {
+            const err = new Error('Track load superseded');
+            err.name = 'SupersededError';
+            throw err;
+          }
           const mediaErr = this.audio.error;
           const errMsg = playErr instanceof Error ? playErr.message : String(playErr);
           void desktop?.logs?.write?.(

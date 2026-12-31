@@ -267,7 +267,7 @@ export function PlayerBar() {
           </button>
         </div>
 
-        <div className="h-full min-w-0 px-4">
+        <div className="h-full min-w-0 px-2 md:px-4">
           <Lcd />
         </div>
 

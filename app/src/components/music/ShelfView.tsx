@@ -6,16 +6,25 @@ import type { MusicItem, Shelf, Track } from '@/data/music/types';
 import type { QueueSource } from '@/playback/queue/timeline';
 import { browseHref } from './links';
 import { CircleLockup, SquareLockup, TrackLockup, VideoLockup } from './Lockups';
-import { playList } from './play';
+import { playList, toTrack } from './play';
 
 // Arrow buttons (report §2): 28×52 glass pills, only ≥1000px, shown on shelf hover.
 const arrow =
   'absolute top-1/2 z-3 hidden h-13 w-7 -translate-y-1/2 place-items-center rounded-pill bg-thin-material text-secondary opacity-0 transition-[opacity,background-color,color] duration-(--duration-arrow) ease-linear hover:text-primary disabled:pointer-events-none lg:grid lg:enabled:group-hover/shelf:opacity-100 lg:enabled:group-hover/shelf:[backdrop-filter:saturate(180%)_blur(16px)]';
 
-function renderItem(shelf: Shelf, item: MusicItem): ReactNode {
+function renderItem(shelf: Shelf, item: MusicItem, shelfTracks?: Track[], trackIndex?: number): ReactNode {
   switch (shelf.layout) {
     case 'tracks':
-      return <TrackLockup item={item} />;
+      return (
+        <TrackLockup
+          item={item}
+          onPlay={
+            shelfTracks && trackIndex != null && trackIndex >= 0
+              ? () => playList(shelfTracks, trackIndex, { source: { title: shelf.title || 'Home', type: 'other' } })
+              : undefined
+          }
+        />
+      );
     case 'circle':
       return <CircleLockup item={item} />;
     // The shelf's kind sizes the column, but each item keeps its own shape:
@@ -188,13 +197,18 @@ export function TrackShelf({
 
 /** A titled horizontal shelf (report §2): grid columns per breakpoint, scroll-snap, hover arrows. */
 export function ShelfView({ shelf }: { shelf: Shelf }) {
+  const shelfTracks =
+    shelf.layout === 'tracks'
+      ? shelf.items.filter((x) => x.kind === 'song' || x.kind === 'video').map((x) => toTrack(x))
+      : undefined;
   return (
     <section className={shelfSection} aria-label={shelf.title}>
       <ShelfTitle title={shelf.title} to={shelf.seeAll ? browseHref(shelf.seeAll) : null} />
       <ShelfScroller key={shelf.items.length} kind={shelf.layout}>
-        {shelf.items.map((item, i) => (
-          <li key={`${item.id}-${i}`}>{renderItem(shelf, item)}</li>
-        ))}
+        {shelf.items.map((item, i) => {
+          const trackIndex = shelfTracks?.findIndex((t) => t.videoId === item.id);
+          return <li key={`${item.id}-${i}`}>{renderItem(shelf, item, shelfTracks, trackIndex)}</li>;
+        })}
       </ShelfScroller>
     </section>
   );

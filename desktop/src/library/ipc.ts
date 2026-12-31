@@ -1,5 +1,6 @@
-import { app, type BrowserWindow, dialog, ipcMain, net, protocol } from 'electron';
+import { app, type BrowserWindow, dialog, ipcMain, nativeImage, net, protocol } from 'electron';
 import { existsSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -17,7 +18,8 @@ import { LOCAL_SRC_SCHEME, localStreamUrl } from '../local/indexer';
 import { handleLocalSourceRequest } from '../local/protocol';
 import { clearDiagnosticLog, getLastDiagnosticError, getLogFilePath, initDiagnosticLog, logError, logInfo, logWarn, openDiagnosticLog } from '../logging/logger';
 import { enrichTrackMetadata } from '../metadata/enrich';
-import { readTrackDetailedTags, saveAlbumTags, saveTrackTags } from '../metadata/writer';
+import { WritebackManager } from '../metadata/writebackQueue';
+import { readTrackDetailedTags, registerWritebackNotifier, saveAlbumTags, saveTrackTags } from '../metadata/writer';
 import { encodeRelativePath } from '../rclone/indexer';
 import {
   createRcloneSource,
@@ -58,35 +60,84 @@ export function getSourceRegistry(): SourceRegistry {
   return registryInstance;
 }
 
-async function resolveLiveRcloneStreamUrl(track: { source: SourceId; sourcePath: string; streamUrl: string }): Promise<string> {
-  if (!isRcloneSourceId(track.source)) return track.streamUrl;
+async function resolveLiveRcloneStreamUrl(
+  track: { source: SourceId; sourcePath: string; streamUrl: string },
+): Promise<{ url: string | null; reason?: string }> {
+  if (!isRcloneSourceId(track.source)) return { url: track.streamUrl || null };
   const db = getLibraryDb();
   const rclonePool = getSourceRegistry().rclonePool;
   let status = rclonePool.getStatus(track.source);
-  if (!status.baseUrl) {
-    const src = getRcloneSource(db, track.source);
-    if (src?.enabled && src.remote.trim()) {
-      status = await rclonePool.start(src.id, resolveEffectiveRcloneConfig(db, src)).catch(() => status);
+
+  // If currently starting, wait up to 5s for the in-progress startup to finish instead of restarting it.
+  if (status.state === 'starting') {
+    const deadline = Date.now() + 5000;
+    while (status.state === 'starting' && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 150));
+      status = rclonePool.getStatus(track.source);
     }
   }
-  if (status.baseUrl) {
-    const base = status.baseUrl.replace(/\/+$/, '');
-    const rel = track.sourcePath.replace(/^\/+/, '');
-    return `${base}/${encodeRelativePath(rel)}`;
+
+  const startSource = async () => {
+    const src = getRcloneSource(db, track.source);
+    if (!src?.enabled || !src.remote.trim()) {
+      return { ...status, state: 'error' as const, baseUrl: null, error: `Source ${track.source} is disabled or missing remote` };
+    }
+    const startPromise = rclonePool.start(src.id, resolveEffectiveRcloneConfig(db, src)).catch((err) => {
+      return { ...status, state: 'error' as const, baseUrl: null, error: err instanceof Error ? err.message : String(err) };
+    });
+    return Promise.race([
+      startPromise,
+      new Promise<typeof status>((resolve) =>
+        setTimeout(() => resolve({ ...status, baseUrl: null, error: 'Timed out starting rclone HTTP server (5000ms)' }), 5000),
+      ),
+    ]);
+  };
+
+  if (status.state !== 'running' || !status.baseUrl) {
+    status = await startSource();
   }
-  return track.streamUrl;
+
+  if (status.state === 'running' && status.baseUrl) {
+    const health = await rclonePool.healthCheck(track.source).catch(() => ({ ok: false, message: 'Health check failed' }));
+    if (!health.ok) {
+      status = await startSource();
+      const recheck =
+        status.state === 'running' && status.baseUrl
+          ? await rclonePool.healthCheck(track.source).catch(() => ({ ok: false, message: 'Health check failed' }))
+          : { ok: false, message: status.error || 'rclone not running' };
+      if (!recheck.ok) {
+        return { url: null, reason: recheck.message || status.error || 'rclone HTTP server is not reachable' };
+      }
+    }
+    const base = status.baseUrl!.replace(/\/+$/, '');
+    const rel = track.sourcePath.replace(/^\/+/, '');
+    return { url: `${base}/${encodeRelativePath(rel)}` };
+  }
+
+  return { url: null, reason: status.error || `rclone server not running (${status.state})` };
 }
 
 export function getDownloadManager(): CloudDownloadManager {
   if (!downloadManagerInstance) {
     downloadManagerInstance = new CloudDownloadManager(getLibraryDb(), {
-      resolveStreamUrl: resolveLiveRcloneStreamUrl,
+      resolveStreamUrl: async (track) => (await resolveLiveRcloneStreamUrl(track)).url,
     });
   }
   return downloadManagerInstance;
 }
 
+let writebackManagerInstance: WritebackManager | null = null;
+
+export function getWritebackManager(): WritebackManager {
+  if (!writebackManagerInstance) {
+    writebackManagerInstance = new WritebackManager(getLibraryDb());
+  }
+  return writebackManagerInstance;
+}
+
 export async function closeLibraryDb(): Promise<void> {
+  writebackManagerInstance?.stop();
+  writebackManagerInstance = null;
   if (registryInstance) {
     await registryInstance.rclonePool.stopAll().catch(() => {});
   }
@@ -99,7 +150,7 @@ export async function closeLibraryDb(): Promise<void> {
 export function registerArtworkProtocol(): void {
   const db = getLibraryDb();
   const root = normalize(db.artworkDir);
-  protocol.handle(ARTWORK_SCHEME, (request) => {
+  protocol.handle(ARTWORK_SCHEME, async (request) => {
     try {
       const parsed = new URL(request.url);
       const file = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
@@ -107,6 +158,29 @@ export function registerArtworkProtocol(): void {
       const target = normalize(join(root, file));
       if (!target.startsWith(root + sep) || !existsSync(target)) {
         return new Response('Not found', { status: 404 });
+      }
+      const wParam = Number.parseInt(parsed.searchParams.get('w') ?? '', 10);
+      if (Number.isFinite(wParam) && wParam >= 60 && wParam <= 1024) {
+        const thumbName = `thumb_${wParam}_${file.replace(/\.[^.]+$/, '')}.jpg`;
+        const thumbPath = normalize(join(root, thumbName));
+        if (thumbPath.startsWith(root + sep) && existsSync(thumbPath)) {
+          return net.fetch(pathToFileURL(thumbPath).href);
+        }
+        try {
+          const img = nativeImage.createFromPath(target);
+          const size = img.getSize();
+          if (!img.isEmpty() && (size.width > wParam || size.height > wParam)) {
+            const resized = img.resize({ width: wParam, quality: 'good' });
+            const jpg = resized.toJPEG(85);
+            await writeFile(thumbPath, jpg).catch(() => {});
+            return new Response(new Uint8Array(jpg), {
+              status: 200,
+              headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=31536000' },
+            });
+          }
+        } catch {
+          // Fall back to original file
+        }
       }
       return net.fetch(pathToFileURL(target).href);
     } catch {
@@ -133,8 +207,18 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
   const registry = getSourceRegistry();
   const rclonePool = registry.rclonePool;
   const downloadManager = getDownloadManager();
+  const writebackManager = getWritebackManager();
+  registerWritebackNotifier(() => writebackManager.kick());
   registerArtworkProtocol();
   registerLocalSourceProtocol();
+
+  writebackManager.onChange((summary) => {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('bitchord-metadata:writeback-change', summary);
+    }
+  });
+  writebackManager.start();
 
   downloadManager.onChange((items) => {
     const win = getMainWindow();
@@ -254,10 +338,26 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     return true;
   });
 
+  let activeScanAbort: AbortController | null = null;
+
   ipcMain.handle('bitchord-library:scan', async (event, sourceId: unknown, options?: unknown) => {
     if (!fromPage(event) || typeof sourceId !== 'string' || !isValidSourceId(sourceId)) return null;
     const force = Boolean(options && typeof options === 'object' && (options as { force?: unknown }).force === true);
-    return registry.scanSource(sourceId, sendScanProgress, { force });
+    activeScanAbort = new AbortController();
+    try {
+      return await registry.scanSource(sourceId, sendScanProgress, { force, signal: activeScanAbort.signal });
+    } finally {
+      activeScanAbort = null;
+    }
+  });
+
+  ipcMain.handle('bitchord-library:cancel-scan', (event) => {
+    if (!fromPage(event)) return false;
+    if (activeScanAbort) {
+      activeScanAbort.abort();
+      return true;
+    }
+    return false;
   });
 
   ipcMain.handle('bitchord-library:health', async (event, sourceId: unknown) => {
@@ -409,17 +509,29 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
 
   ipcMain.handle('bitchord-library:resolve-stream', async (event, trackId: unknown) => {
     if (!fromPage(event) || typeof trackId !== 'string' || !trackId) return null;
+    const t0 = Date.now();
     const track = db.getTrackById(trackId);
     if (!track) return null;
     const downloadedPath = db.getCompletedDownloadPath(trackId);
     if (downloadedPath) {
+      console.log(`[${new Date().toISOString()}] [stream] start track=${trackId} mode=offline-copy ms=${Date.now() - t0}`);
       return { url: localStreamUrl(trackId), isLocal: true, localPath: downloadedPath };
     }
     if (track.source === 'local') {
+      console.log(`[${new Date().toISOString()}] [stream] start track=${trackId} mode=local ms=${Date.now() - t0}`);
       return { url: localStreamUrl(trackId), isLocal: true, localPath: track.sourcePath };
     }
-    const liveUrl = await resolveLiveRcloneStreamUrl(track);
-    return { url: liveUrl, isLocal: false, localPath: null };
+    const live = await resolveLiveRcloneStreamUrl(track);
+    if (!live.url) {
+      console.warn(
+        `[${new Date().toISOString()}] [stream] failed track=${trackId} source=${track.source} reason=${live.reason ?? 'unknown'}`,
+      );
+      return null;
+    }
+    console.log(
+      `[${new Date().toISOString()}] [stream] start track=${trackId} source=${track.source} ms=${Date.now() - t0} url=${live.url}`,
+    );
+    return { url: live.url, isLocal: false, localPath: null };
   });
 
   ipcMain.handle('bitchord-cloud-downloads:list', (event) => {
@@ -506,6 +618,14 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     return saveAlbumTags(db, r as SaveAlbumTagsRequest, { background: true });
   });
 
+  ipcMain.handle('bitchord-metadata:writeback-status', (event) => {
+    return fromPage(event) ? writebackManager.getSummary() : { pending: 0, inProgress: 0, synced: 0, failed: 0, conflict: 0, jobs: [] };
+  });
+
+  ipcMain.handle('bitchord-metadata:writeback-retry', (event) => {
+    return fromPage(event) ? writebackManager.retryFailed() : 0;
+  });
+
   ipcMain.handle('bitchord-metadata:enrich', (event, req: unknown) => {
     if (!fromPage(event) || !req || typeof req !== 'object') {
       throw new Error('Invalid enrich request');
@@ -514,8 +634,11 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
       title?: string;
       artist?: string | null;
       album?: string | null;
+      isrc?: string | null;
       releaseId?: string | null;
       artworkUrl?: string | null;
+      provider?: 'auto' | 'musicbrainz' | 'itunes' | 'deezer';
+      includeTracks?: boolean;
       needArtwork?: boolean;
       needLyrics?: boolean;
     };
@@ -523,8 +646,11 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
       title: String(r.title ?? ''),
       artist: r.artist ?? null,
       album: r.album ?? null,
+      isrc: r.isrc ?? null,
       releaseId: r.releaseId ?? null,
       artworkUrl: r.artworkUrl ?? null,
+      provider: r.provider,
+      includeTracks: r.includeTracks,
       needArtwork: r.needArtwork,
       needLyrics: r.needLyrics,
     });
@@ -547,6 +673,9 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
   ipcMain.handle('bitchord-logs:write', (event, level: unknown, scope: unknown, message: unknown) => {
     if (!fromPage(event) || typeof message !== 'string') return false;
     const s = typeof scope === 'string' && scope ? scope : 'app';
+    if (s === 'playback') {
+      console.log(`[${new Date().toISOString()}] [${s}] ${message}`);
+    }
     if (level === 'ERROR') logError(s, message);
     else if (level === 'WARN') logWarn(s, message);
     else logInfo(s, message);
@@ -611,5 +740,46 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
 
   ipcMain.handle('bitchord-library:liked-ids', (event) => {
     return fromPage(event) ? db.getLikedTrackIds() : [];
+  });
+
+  ipcMain.handle(
+    'bitchord-library:autoplay-recommendations',
+    (event, seedTrackId: unknown, excludeIds: unknown, limit: unknown) => {
+      if (!fromPage(event) || typeof seedTrackId !== 'string') return [];
+      const excludes = Array.isArray(excludeIds) ? excludeIds.filter((x): x is string => typeof x === 'string') : [];
+      const n = typeof limit === 'number' && Number.isFinite(limit) ? limit : 12;
+      return db.getAutoplayRecommendations(seedTrackId, excludes, n).map((t) => registry.resolveTrack(t));
+    },
+  );
+
+  ipcMain.handle('bitchord-library:rebuild-cache', async (event) => {
+    if (!fromPage(event)) return null;
+    const stats = db.rebuildLibraryCache();
+    const sourcesToScan: SourceId[] = [];
+    if (loadLocalConfig(db).folders.length > 0) sourcesToScan.push('local');
+    for (const s of listRcloneSources(db)) {
+      if (s.enabled) sourcesToScan.push(s.id);
+    }
+    const ac = new AbortController();
+    activeScanAbort = ac;
+    const results = [];
+    try {
+      for (const sourceId of sourcesToScan) {
+        if (ac.signal.aborted) break;
+        const res = await registry.scanSource(
+          sourceId,
+          (progress) => {
+            if (!event.sender.isDestroyed()) {
+              event.sender.send('bitchord-library:scan-progress', progress);
+            }
+          },
+          { force: false, signal: ac.signal },
+        );
+        results.push(res);
+      }
+    } finally {
+      if (activeScanAbort === ac) activeScanAbort = null;
+    }
+    return { ...stats, results, cancelled: ac.signal.aborted };
   });
 }

@@ -70,11 +70,19 @@ export function fallbackMetadataFromPath(relativePath: string, folderHint?: stri
 
   let trackNumber: number | null = null;
   let title = base.trim();
-  const trackMatch = /^(\d{1,3})\s*(?:[-._]|\s)\s*(.+)$/.exec(title);
-  if (trackMatch) {
-    const parsedNum = Number.parseInt(trackMatch[1]!, 10);
+  // Handle "Album - 02 - Song Title", "Disc 1 - 02 - Song Title", or "02 - Song Title"
+  const prefixedTrackMatch = /^(.+?)\s+-\s+(\d{1,3})\s*(?:[-._]|\s)\s*(.+)$/.exec(title);
+  if (prefixedTrackMatch) {
+    const parsedNum = Number.parseInt(prefixedTrackMatch[2]!, 10);
     if (Number.isFinite(parsedNum) && parsedNum > 0) trackNumber = parsedNum;
-    title = trackMatch[2]!.trim();
+    title = prefixedTrackMatch[3]!.trim();
+  } else {
+    const trackMatch = /^(\d{1,3})\s*(?:[-._]|\s)\s*(.+)$/.exec(title);
+    if (trackMatch) {
+      const parsedNum = Number.parseInt(trackMatch[1]!, 10);
+      if (Number.isFinite(parsedNum) && parsedNum > 0) trackNumber = parsedNum;
+      title = trackMatch[2]!.trim();
+    }
   }
 
   let album = folderHint?.trim() || 'Unknown Album';
@@ -103,4 +111,70 @@ export function fallbackMetadataFromPath(relativePath: string, folderHint?: stri
     trackNumber,
     year,
   };
+}
+
+/**
+ * Resolves accurate track duration in seconds, guarding against truncated-chunk
+ * estimates (e.g. ~24s from a 2 MB HTTP Range header read on FLAC/WAV).
+ */
+export function resolveTrackDurationSeconds(
+  format: {
+    duration?: number;
+    sampleRate?: number;
+    bitsPerSample?: number;
+    numberOfChannels?: number;
+    numberOfSamples?: number;
+    bitrate?: number;
+  } | undefined,
+  resolvedFormat: string,
+  totalBytes?: number,
+  parsedBytes?: number,
+): number {
+  let duration = format?.duration && Number.isFinite(format.duration) ? format.duration : 0;
+
+  if (
+    (resolvedFormat === 'WAV' || resolvedFormat === 'AIFF') &&
+    totalBytes &&
+    totalBytes > 44 &&
+    format?.sampleRate &&
+    format?.bitsPerSample &&
+    format?.numberOfChannels
+  ) {
+    const bytesPerSec = format.sampleRate * format.numberOfChannels * (format.bitsPerSample / 8);
+    if (bytesPerSec > 0) {
+      const pcmDuration = (totalBytes - 44) / bytesPerSec;
+      if (pcmDuration > 0 && (duration <= 0 || Math.abs(pcmDuration - duration) > 2)) {
+        duration = pcmDuration;
+      }
+    }
+  }
+
+  if (
+    format?.numberOfSamples &&
+    format.numberOfSamples > 0 &&
+    format?.sampleRate &&
+    format.sampleRate > 0
+  ) {
+    const sampleDuration = format.numberOfSamples / format.sampleRate;
+    if (sampleDuration > 0) {
+      duration = sampleDuration;
+    }
+  }
+
+  if (
+    totalBytes &&
+    parsedBytes &&
+    totalBytes > parsedBytes * 2 &&
+    duration > 0 &&
+    format?.bitrate &&
+    Number.isFinite(format.bitrate) &&
+    format.bitrate > 0
+  ) {
+    const estDuration = (totalBytes * 8) / format.bitrate;
+    if (estDuration > duration * 1.5) {
+      duration = estDuration;
+    }
+  }
+
+  return duration;
 }

@@ -75,5 +75,5 @@ export function writeConfigJson(fileName: string, data: unknown): void {
       lastError = error;
     }
   }
-  console.error(`BitChord: failed saving ${fileName}`, lastError);
+  console.error(`Breve: failed saving ${fileName}`, lastError);
 }

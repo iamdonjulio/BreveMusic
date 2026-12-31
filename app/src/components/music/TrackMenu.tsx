@@ -73,7 +73,7 @@ import { artistCredits, artistOpenTarget } from '@/lib/artistCredits';
 import { ArtistChoices } from './ArtistChoices';
 import { describeStream } from '@/shell/NerdStats';
 import { albumPageFor, artistPageFor } from '@/shell/nowPlayingLinks';
-import { openEditTags } from '@/shell/EditTagsDialog';
+import { openEditTags } from '@/shell/metadataDialogStore';
 import { openSongInfo } from '@/shell/SongInfoDialog';
 import { usePlayer } from '@/state/player';
 import { copyText, toast } from '@/state/toast';

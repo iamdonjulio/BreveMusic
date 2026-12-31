@@ -8,6 +8,7 @@ import { logInfo, logWarn } from '../logging/logger';
 import {
   fallbackMetadataFromPath,
   formatNameForExt,
+  resolveTrackDurationSeconds,
   SUPPORTED_AUDIO_EXTENSIONS,
 } from '../library/metadata';
 import type { LocalFolderEntry } from './config';
@@ -129,21 +130,7 @@ export async function parseLocalAudioFile(
   const common = meta?.common;
   const format = meta?.format;
   const resolvedFormat = formatNameForExt(ext, format?.container, format?.codec);
-  let duration = format?.duration && Number.isFinite(format.duration) ? format.duration : 0;
-
-  if (
-    duration === 0 &&
-    (resolvedFormat === 'WAV' || resolvedFormat === 'AIFF') &&
-    file.size > 44 &&
-    format?.sampleRate &&
-    format?.bitsPerSample &&
-    format?.numberOfChannels
-  ) {
-    const bytesPerSec = format.sampleRate * format.numberOfChannels * (format.bitsPerSample / 8);
-    if (bytesPerSec > 0) {
-      duration = (file.size - 44) / bytesPerSec;
-    }
-  }
+  const duration = resolveTrackDurationSeconds(format, resolvedFormat, file.size, file.size);
 
   const bitrate =
     file.size > 0 && duration > 0
@@ -158,8 +145,15 @@ export async function parseLocalAudioFile(
     artworkPath = db.saveArtwork(pic.data, pic.format || 'image/jpeg');
   }
 
-  const artist = common?.artist?.trim() || common?.artists?.[0]?.trim() || fallback.artist;
-  const albumArtist = common?.albumArtist?.trim() || common?.albumArtists?.[0]?.trim() || artist;
+  const artist =
+    common?.artist?.trim() ||
+    common?.artists?.filter(Boolean).join(', ').trim() ||
+    fallback.artist;
+  const albumArtist =
+    common?.albumArtist?.trim() ||
+    common?.albumArtists?.filter(Boolean).join(', ').trim() ||
+    artist;
+  const isrc = common?.isrcs?.find((s) => Boolean(s?.trim()))?.trim() || null;
   const taggedAlbum = common?.album?.trim();
   if (!taggedAlbum && meta) {
     const msg = `empty album tag for ${file.relativePath} (${resolvedFormat}), falling back to "${fallback.album}"`;
@@ -179,6 +173,7 @@ export async function parseLocalAudioFile(
     trackNumber: common?.trackNumber ?? fallback.trackNumber,
     discNumber: common?.discNumber ?? null,
     year: common?.year ?? fallback.year,
+    isrc,
     duration,
     format: resolvedFormat,
     bitrate,

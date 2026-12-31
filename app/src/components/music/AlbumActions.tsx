@@ -32,7 +32,7 @@ import {
   useDownloads,
   verifyDownloadedTrack,
 } from '@/playback/download';
-import { openReenrichAlbum } from '@/shell/ReenrichAlbumDialog';
+import { openReenrichAlbum } from '@/shell/metadataDialogStore';
 import { usePlayer } from '@/state/player';
 import { copyText, toast } from '@/state/toast';
 

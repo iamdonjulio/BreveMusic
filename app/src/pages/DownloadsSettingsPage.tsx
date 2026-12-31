@@ -46,14 +46,14 @@ export default function DownloadsSettingsPage() {
           </label>
           <Toggle
             label="Save Lyrics with Cached Songs"
-            detail="Store synced lyrics alongside pinned local files in BitChord/lyrics."
+            detail="Store synced lyrics alongside pinned local files in your downloads folder."
             icon={<Quote size={18} />}
             checked={downloadLyrics}
             onChange={(on) => setDownloadSettings({ downloadLyrics: on })}
           />
         </section>
         <p className={settingsUi.footer}>
-          Offline track pinning from rclone &amp; Jellyfin sources is coming in a future update. Existing local files in BitChord/songs remain playable offline.
+          Offline track pinning from rclone &amp; Jellyfin sources is saved in your configured Downloads Folder. Existing local files remain playable offline.
         </p>
       </div>
     </div>

@@ -975,7 +975,7 @@ export function FullScreenPlayer() {
               </div>
               <div className="flex min-w-0 items-center gap-1.5 type-title-3 text-secondary">
                 {artistText && (
-                  <span className="min-w-0 truncate">
+                  <span className="shrink-0">
                     <Credits videoId={videoId} line={artist} artists={track?.artists ?? []} className={pageLink} />
                   </span>
                 )}
@@ -986,7 +986,7 @@ export function FullScreenPlayer() {
                 )}
                 {albumText && (
                   <PageLink
-                    className={`min-w-0 truncate ${pageLink}`}
+                    className={`min-w-0 flex-1 truncate ${pageLink}`}
                     href={albumHref(album?.id ?? null)}
                     resolve={() => albumPageFor(videoId, album, [title, artist].filter(Boolean).join(' '))}
                   >

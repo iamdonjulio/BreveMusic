@@ -22,13 +22,36 @@ import { AddSongsToPlaylistDialog } from './AddSongsToPlaylistDialog';
 import { AudioPipelineDialog } from './AudioPipelineDialog';
 import { AutomixOverviewDialog } from './AutomixOverviewDialog';
 import { CreatePlaylistDialog } from './CreatePlaylistDialog';
-import { EditTagsDialog } from './EditTagsDialog';
-import { ReenrichAlbumDialog } from './ReenrichAlbumDialog';
+import { useEditTagsStore, useReenrichAlbumStore } from './metadataDialogStore';
 import { SongInfoDialog } from './SongInfoDialog';
 import { SoftwareUpdateHost } from './UpdateDialog';
 import { Toaster } from '@/components/Toaster';
 import { FullScreenPlayer } from './fullScreenLoader';
 import { useRouteMemoryAndScroll } from './navigationMemory';
+
+const LazyEditTagsDialog = lazy(() => import('./EditTagsDialog').then((m) => ({ default: m.EditTagsDialog })));
+const LazyReenrichAlbumDialog = lazy(() =>
+  import('./ReenrichAlbumDialog').then((m) => ({ default: m.ReenrichAlbumDialog })),
+);
+
+function LazyMetadataDialogHost() {
+  const hasEdit = useEditTagsStore((s) => Boolean(s.track));
+  const hasReenrich = useReenrichAlbumStore((s) => Boolean(s.target));
+  return (
+    <>
+      {hasEdit && (
+        <Suspense fallback={null}>
+          <LazyEditTagsDialog />
+        </Suspense>
+      )}
+      {hasReenrich && (
+        <Suspense fallback={null}>
+          <LazyReenrichAlbumDialog />
+        </Suspense>
+      )}
+    </>
+  );
+}
 
 const mobile = isMobileBrowser();
 
@@ -223,8 +246,7 @@ export function AppShell() {
       <AudioPipelineDialog />
       <AutomixOverviewDialog />
       <SongInfoDialog />
-      <EditTagsDialog />
-      <ReenrichAlbumDialog />
+      <LazyMetadataDialogHost />
       <CreatePlaylistDialog />
       <AddSongsToPlaylistDialog />
       {config.desktop && <SoftwareUpdateHost />}

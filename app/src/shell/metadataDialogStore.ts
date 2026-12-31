@@ -1,0 +1,28 @@
+import { create } from 'zustand';
+import type { Track } from '@/data/music/types';
+
+export interface ReenrichAlbumTarget {
+  albumId: string;
+  albumTitle: string;
+  albumArtist: string;
+  trackIds: string[];
+}
+
+export const useEditTagsStore = create<{ track: Track | null }>()(() => ({ track: null }));
+export const useReenrichAlbumStore = create<{ target: ReenrichAlbumTarget | null }>()(() => ({ target: null }));
+
+export function openEditTags(track: Track): void {
+  useEditTagsStore.setState({ track });
+}
+
+export function closeEditTags(): void {
+  useEditTagsStore.setState({ track: null });
+}
+
+export function openReenrichAlbum(target: ReenrichAlbumTarget): void {
+  useReenrichAlbumStore.setState({ target });
+}
+
+export function closeReenrichAlbum(): void {
+  useReenrichAlbumStore.setState({ target: null });
+}

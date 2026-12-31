@@ -2,25 +2,30 @@ import type { DetailedTrackTags, EditableTrackTags, EnrichCandidate } from '@bit
 import { ImagePlus, Loader2, Search, Sparkles, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { create } from 'zustand';
 import { desktop } from '@/desktop';
+import { closeEditTags, openEditTags, useEditTagsStore } from './metadataDialogStore';
 import { fetchSongInfo } from '@/data/music/songInfo';
 import type { Track } from '@/data/music/types';
 import { queryClient } from '@/lib/queryClient';
 import { usePlayer } from '@/state/player';
 import { toast } from '@/state/toast';
+import {
+  COVER_RESIZE_OPTIONS,
+  DEFAULT_ALBUM_FIELDS,
+  estimateDataUrlBytes,
+  findOnlineLyrics,
+  formatBytesCompact,
+  GranularFieldSelector,
+  type GranularFieldKey,
+  type MetadataProvider,
+  MetadataSourceSelect,
+  ReadOnlyDetailsPanel,
+  resizeArtworkDataUrl,
+  useImageDimensions,
+} from './MetadataToolkit';
 
-interface EditTagsState {
-  track: Track | null;
-}
-
-const useEditTags = create<EditTagsState>()(() => ({ track: null }));
-
-export function openEditTags(track: Track): void {
-  useEditTags.setState({ track });
-}
-
-const close = () => useEditTags.setState({ track: null });
+export { openEditTags };
+const close = closeEditTags;
 
 interface FormState {
   title: string;
@@ -28,13 +33,20 @@ interface FormState {
   album: string;
   albumArtist: string;
   trackNumber: string;
+  trackTotal: string;
   discNumber: string;
+  discTotal: string;
   year: string;
   genre: string;
   label: string;
   copyright: string;
   isrc: string;
   lyrics: string;
+  composer: string;
+  comment: string;
+  upc: string;
+  releaseType: string;
+  explicit: '' | 'true' | 'false';
   artworkDataUrl: string | null;
 }
 
@@ -45,13 +57,20 @@ function initialForm(track: Track, tags: DetailedTrackTags | null): FormState {
     album: tags?.album || track.album?.name || '',
     albumArtist: tags?.albumArtist || track.artists[0]?.name || '',
     trackNumber: tags?.trackNumber != null ? String(tags.trackNumber) : track.index != null ? String(track.index) : '',
+    trackTotal: tags?.trackTotal != null ? String(tags.trackTotal) : '',
     discNumber: tags?.discNumber != null ? String(tags.discNumber) : '',
+    discTotal: tags?.discTotal != null ? String(tags.discTotal) : '',
     year: tags?.year != null ? String(tags.year) : '',
     genre: tags?.genre ?? '',
     label: tags?.label ?? '',
     copyright: tags?.copyright ?? '',
     isrc: tags?.isrc ?? '',
     lyrics: tags?.lyrics ?? '',
+    composer: tags?.composer ?? '',
+    comment: tags?.comment ?? '',
+    upc: tags?.upc ?? '',
+    releaseType: tags?.releaseType ?? '',
+    explicit: tags?.explicit === true ? 'true' : tags?.explicit === false ? 'false' : '',
     artworkDataUrl: tags?.artworkDataUrl ?? track.thumbnail ?? null,
   };
 }
@@ -77,6 +96,8 @@ function isMissingTag(val: string): boolean {
 async function fetchEnrichment(
   form: FormState,
   track: Track,
+  provider: MetadataProvider,
+  selectedFields: Record<GranularFieldKey, boolean>,
   albumOverride?: string,
 ): Promise<{
   patch: Partial<FormState>;
@@ -93,18 +114,21 @@ async function fetchEnrichment(
       title,
       artist,
       album,
-      needArtwork: !form.artworkDataUrl,
-      needLyrics: !form.lyrics.trim(),
+      isrc: form.isrc.trim() || null,
+      provider,
+      needArtwork: selectedFields.coverArt && !form.artworkDataUrl,
+      needLyrics: selectedFields.lyrics && !form.lyrics.trim(),
     });
     const patch: Partial<FormState> = {};
 
-    if (isMissingTag(form.artist) && res.fields.artist) patch.artist = res.fields.artist;
-    if (isMissingTag(form.albumArtist) && res.fields.artist) patch.albumArtist = res.fields.artist;
-    if (isMissingTag(form.album) && res.fields.album) patch.album = res.fields.album;
-    if (!form.year.trim() && res.fields.year) patch.year = res.fields.year;
-    if (!form.label.trim() && res.fields.label) patch.label = res.fields.label;
-    if (!form.artworkDataUrl && res.fields.artworkDataUrl) patch.artworkDataUrl = res.fields.artworkDataUrl;
-    if (!form.lyrics.trim() && res.fields.lyrics) patch.lyrics = res.fields.lyrics;
+    if (selectedFields.trackArtists && res.fields.artist) patch.artist = res.fields.artist;
+    if (selectedFields.albumArtist && res.fields.artist) patch.albumArtist = res.fields.artist;
+    if (selectedFields.album && res.fields.album) patch.album = res.fields.album;
+    if (selectedFields.year && res.fields.year) patch.year = res.fields.year;
+    if (selectedFields.label && res.fields.label) patch.label = res.fields.label;
+    if (selectedFields.isrc && res.fields.isrc) patch.isrc = res.fields.isrc;
+    if (selectedFields.coverArt && res.fields.artworkDataUrl) patch.artworkDataUrl = res.fields.artworkDataUrl;
+    if (selectedFields.lyrics && res.fields.lyrics) patch.lyrics = res.fields.lyrics;
 
     return {
       patch,
@@ -141,7 +165,7 @@ async function fetchEnrichment(
 }
 
 const inputCls =
-  'w-full rounded-[10px] border border-white/14 bg-white/[0.06] px-2.5 py-1.5 text-[13px] text-white placeholder:text-white/35 focus:border-white/35 focus:outline-none';
+  'w-full rounded-[10px] border border-white/14 bg-white/[0.06] px-2.5 py-1.5 text-[13px] text-white placeholder:text-white/45 focus:border-white/35 focus:outline-none';
 const labelCls = 'block text-[11px] font-medium text-white/55 mb-1';
 
 function EditTagsCard({ track }: { track: Track }) {
@@ -159,7 +183,49 @@ function EditTagsCard({ track }: { track: Track }) {
   );
   const [candidates, setCandidates] = useState<EnrichCandidate[]>([]);
   const [selectingId, setSelectingId] = useState<string | null>(null);
+  const [provider, setProvider] = useState<MetadataProvider>('auto');
+  const [selectedFields, setSelectedFields] = useState<Record<GranularFieldKey, boolean>>({ ...DEFAULT_ALBUM_FIELDS });
+  const [targetResizePx, setTargetResizePx] = useState<number>(0);
+  const [findingLyrics, setFindingLyrics] = useState(false);
+  const [activeTab, setActiveTab] = useState<'edit' | 'details'>('edit');
   const fileRef = useRef<HTMLInputElement>(null);
+  const artDims = useImageDimensions(form.artworkDataUrl);
+  const artBytes = estimateDataUrlBytes(form.artworkDataUrl);
+
+  const selectAllFields = () => {
+    const next = { ...selectedFields };
+    for (const k of Object.keys(next) as GranularFieldKey[]) next[k] = true;
+    setSelectedFields(next);
+  };
+  const selectNoneFields = () => {
+    const next = { ...selectedFields };
+    for (const k of Object.keys(next) as GranularFieldKey[]) next[k] = false;
+    setSelectedFields(next);
+  };
+  const selectEmptyOnlyFields = () => {
+    setSelectedFields({
+      trackTitles: isMissingTag(form.title),
+      trackArtists: isMissingTag(form.artist),
+      album: isMissingTag(form.album),
+      albumArtist: isMissingTag(form.albumArtist),
+      year: !form.year.trim(),
+      trackNumbers: !form.trackNumber.trim(),
+      trackTotal: !form.trackTotal.trim(),
+      discNumber: !form.discNumber.trim(),
+      discTotal: !form.discTotal.trim(),
+      genre: !form.genre.trim(),
+      isrc: !form.isrc.trim(),
+      lyrics: !form.lyrics.trim(),
+      label: !form.label.trim(),
+      copyright: !form.copyright.trim(),
+      composer: !form.composer.trim(),
+      comment: !form.comment.trim(),
+      releaseType: !form.releaseType.trim(),
+      explicit: !form.explicit,
+      upc: !form.upc.trim(),
+      coverArt: !form.artworkDataUrl,
+    });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -204,9 +270,15 @@ function EditTagsCard({ track }: { track: Track }) {
     }
     setEnriching(true);
     setErrorLine(null);
-    setStatusLine('Searching MusicBrainz, Cover Art Archive & LRCLIB…');
+    setStatusLine('Searching metadata providers…');
     try {
-      const { patch, candidates: found, statusMessage } = await fetchEnrichment(form, track, albumOverride);
+      const { patch, candidates: found, statusMessage } = await fetchEnrichment(
+        form,
+        track,
+        provider,
+        selectedFields,
+        albumOverride,
+      );
       setStatusLine(statusMessage);
       setCandidates(found);
       const keys = Object.keys(patch);
@@ -216,7 +288,7 @@ function EditTagsCard({ track }: { track: Track }) {
           setArtworkChanged(true);
           setArtworkCleared(false);
         }
-        toast(`Filled ${keys.length} missing field${keys.length === 1 ? '' : 's'} for review`);
+        toast(`Filled ${keys.length} field${keys.length === 1 ? '' : 's'} for review`);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -227,33 +299,68 @@ function EditTagsCard({ track }: { track: Track }) {
     }
   };
 
+  const onFindLyrics = async () => {
+    setFindingLyrics(true);
+    setErrorLine(null);
+    try {
+      const res = await findOnlineLyrics({
+        id: track.videoId,
+        title: form.title.trim() || track.title,
+        artist: form.artist.trim() || track.artists[0]?.name || '',
+        album: form.album.trim() || track.album?.name || '',
+        durationSec: track.durationSec ?? null,
+      });
+      if (res) {
+        set('lyrics', res.lyrics);
+        setStatusLine(`Fetched lyrics via ${res.source}`);
+        toast(`Fetched lyrics (${res.source})`);
+      } else {
+        setStatusLine('No lyrics found online for this track.');
+        toast('No lyrics found online');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorLine(msg);
+    } finally {
+      setFindingLyrics(false);
+    }
+  };
+
   const onSelectCandidate = async (cand: EnrichCandidate) => {
     setSelectingId(cand.id);
     setErrorLine(null);
     setForm((prev) => ({
       ...prev,
-      album: cand.title,
-      artist: cand.artist || prev.artist,
-      albumArtist: cand.artist || prev.albumArtist,
-      year: cand.year || prev.year,
-      label: cand.label || prev.label,
+      title: selectedFields.trackTitles && cand.album ? (cand.title || prev.title) : prev.title,
+      album: selectedFields.album ? (cand.album ?? (cand.title || prev.album)) : prev.album,
+      artist: selectedFields.trackArtists ? (cand.artist || prev.artist) : prev.artist,
+      albumArtist: selectedFields.albumArtist ? (prev.albumArtist || cand.artist || prev.albumArtist) : prev.albumArtist,
+      year: selectedFields.year ? (cand.year || prev.year) : prev.year,
+      genre: selectedFields.genre ? (cand.genre || prev.genre) : prev.genre,
+      label: selectedFields.label ? (cand.label || prev.label) : prev.label,
+      isrc: selectedFields.isrc ? (cand.isrc || prev.isrc) : prev.isrc,
+      releaseType: selectedFields.releaseType ? (cand.releaseType || prev.releaseType) : prev.releaseType,
+      upc: selectedFields.upc ? (cand.upc || prev.upc) : prev.upc,
+      trackTotal: selectedFields.trackTotal && cand.trackTotal ? String(cand.trackTotal) : prev.trackTotal,
+      discTotal: selectedFields.discTotal && cand.discTotal ? String(cand.discTotal) : prev.discTotal,
     }));
     try {
       if (desktop?.metadata?.enrich) {
         const res = await desktop.metadata.enrich({
-          title: form.title.trim() || track.title,
+          title: cand.title || form.title.trim() || track.title,
           artist: cand.artist || form.artist.trim(),
-          album: cand.title,
-          releaseId: cand.id,
-          needArtwork: true,
-          needLyrics: !form.lyrics.trim(),
+          album: cand.album ?? cand.title,
+          releaseId: !cand.source || cand.source === 'musicbrainz' ? cand.id : null,
+          artworkUrl: cand.highResArtworkUrl ?? cand.artworkUrl,
+          needArtwork: selectedFields.coverArt,
+          needLyrics: selectedFields.lyrics && !form.lyrics.trim(),
         });
         setForm((prev) => ({
           ...prev,
-          artworkDataUrl: res.fields.artworkDataUrl ?? prev.artworkDataUrl,
-          lyrics: prev.lyrics.trim() ? prev.lyrics : (res.fields.lyrics ?? prev.lyrics),
+          artworkDataUrl: selectedFields.coverArt ? (res.fields.artworkDataUrl ?? prev.artworkDataUrl) : prev.artworkDataUrl,
+          lyrics: selectedFields.lyrics && !prev.lyrics.trim() ? (res.fields.lyrics ?? prev.lyrics) : prev.lyrics,
         }));
-        if (res.fields.artworkDataUrl) {
+        if (selectedFields.coverArt && res.fields.artworkDataUrl) {
           setArtworkChanged(true);
           setArtworkCleared(false);
         }
@@ -276,23 +383,34 @@ function EditTagsCard({ track }: { track: Track }) {
     setSaving(true);
     setErrorLine(null);
     try {
+      let finalArtworkDataUrl = form.artworkDataUrl;
+      if (!artworkCleared && artworkChanged && finalArtworkDataUrl?.startsWith('data:') && targetResizePx > 0) {
+        finalArtworkDataUrl = await resizeArtworkDataUrl(finalArtworkDataUrl, targetResizePx);
+      }
       const edits: EditableTrackTags = {
         title: form.title,
         artist: form.artist,
         album: form.album,
         albumArtist: form.albumArtist,
         trackNumber: parseIntOrNull(form.trackNumber),
+        trackTotal: parseIntOrNull(form.trackTotal),
         discNumber: parseIntOrNull(form.discNumber),
+        discTotal: parseIntOrNull(form.discTotal),
         year: parseIntOrNull(form.year),
         genre: form.genre.trim() || null,
         label: form.label.trim() || null,
         copyright: form.copyright.trim() || null,
         isrc: form.isrc.trim() || null,
         lyrics: form.lyrics.trim() || null,
+        composer: form.composer.trim() || null,
+        comment: form.comment.trim() || null,
+        upc: form.upc.trim() || null,
+        releaseType: form.releaseType.trim() || null,
+        explicit: form.explicit === 'true' ? true : form.explicit === 'false' ? false : null,
       };
       if (artworkCleared) edits.clearArtwork = true;
-      else if (artworkChanged && form.artworkDataUrl?.startsWith('data:')) {
-        edits.artworkDataUrl = form.artworkDataUrl;
+      else if (artworkChanged && finalArtworkDataUrl?.startsWith('data:')) {
+        edits.artworkDataUrl = finalArtworkDataUrl;
       }
 
       const result = await desktop.metadata.save(track.videoId, edits);
@@ -348,31 +466,93 @@ function EditTagsCard({ track }: { track: Track }) {
       aria-modal="true"
       aria-labelledby="edit-tags-title"
     >
-      <div className="flex items-center justify-between border-b border-white/12 px-5 py-3.5">
-        <div>
-          <h2 id="edit-tags-title" className="text-[17px] leading-[22px] font-bold tracking-[-0.01em]">
-            Edit Tags
-          </h2>
-          <p className="text-[12px] text-white/55">Lossless metadata write (no audio re-encoding)</p>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/12 px-5 py-3.5">
+        <div className="flex items-center gap-3">
+          <div>
+            <h2 id="edit-tags-title" className="text-[17px] leading-[22px] font-bold tracking-[-0.01em]">
+              Edit Tags
+            </h2>
+            <p className="text-[12px] text-white/55">Lossless metadata write (no audio re-encoding)</p>
+          </div>
+          <div className="flex rounded-lg border border-white/12 bg-white/[0.04] p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setActiveTab('edit')}
+              className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                activeTab === 'edit' ? 'bg-white/15 text-white' : 'text-white/55 hover:text-white'
+              }`}
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('details')}
+              className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                activeTab === 'details' ? 'bg-white/15 text-white' : 'text-white/55 hover:text-white'
+              }`}
+            >
+              Details
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-white/16 bg-white/10 px-3 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-white/18 disabled:opacity-50"
-          onClick={() => void onEnrich()}
-          disabled={enriching || saving || loading}
-        >
-          {enriching ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-          Fetch / Re-enrich
-        </button>
+        <div className="flex items-center gap-2">
+          <MetadataSourceSelect value={provider} onChange={setProvider} disabled={enriching || saving || loading} />
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/16 bg-white/10 px-3 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-white/18 disabled:opacity-50"
+            onClick={() => void onEnrich()}
+            disabled={enriching || saving || loading}
+          >
+            {enriching ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+            Fetch / Re-enrich
+          </button>
+        </div>
       </div>
 
-      <div className="max-h-[min(540px,calc(100vh-200px))] space-y-3 overflow-y-auto px-5 py-4 [scrollbar-width:thin]">
+      <div className="max-h-[min(560px,calc(100vh-190px))] space-y-3 overflow-y-auto px-5 py-4 [scrollbar-width:thin]">
         {loading && (
           <div className="flex items-center gap-2 text-[12px] text-white/60">
             <Loader2 size={13} className="animate-spin" />
             Reading embedded tags…
           </div>
         )}
+
+        {activeTab === 'details' ? (
+          <ReadOnlyDetailsPanel
+            metadataRows={[
+              ['Title', form.title],
+              ['Artist', form.artist],
+              ['Album', form.album],
+              ['Album Artist', form.albumArtist],
+              ['Genre', form.genre],
+              ['Composer', form.composer],
+              ['Comment', form.comment],
+            ]}
+            releaseRows={[
+              ['Date', form.year],
+              ['Track #', form.trackTotal ? `${form.trackNumber || '—'} / ${form.trackTotal}` : form.trackNumber],
+              ['Disc #', form.discTotal ? `${form.discNumber || '—'} / ${form.discTotal}` : form.discNumber],
+              ['ISRC', form.isrc],
+              ['UPC / Barcode', form.upc],
+              ['Release Type', form.releaseType],
+              ['Label', form.label],
+              ['Copyright', form.copyright],
+              ['Explicit', form.explicit === 'true' ? 'Yes' : form.explicit === 'false' ? 'No' : '—'],
+            ]}
+            audioRows={[
+              [
+                'Duration',
+                track.durationSec != null
+                  ? `${Math.floor(track.durationSec / 60)}:${String(Math.floor(track.durationSec % 60)).padStart(2, '0')}`
+                  : '—',
+              ],
+              ['Cover Art', artDims ? `${artDims.width} × ${artDims.height} px` : '—'],
+              ['Cover Size', artBytes ? formatBytesCompact(artBytes) : '—'],
+              ['Track ID', track.videoId],
+            ]}
+          />
+        ) : (
+          <>
         {albumPromptOpen && (
           <div className="rounded-xl border border-white/12 bg-white/[0.05] p-3">
             <label className={labelCls}>Album Lookup Query</label>
@@ -402,12 +582,12 @@ function EditTagsCard({ track }: { track: Track }) {
           </div>
         )}
         {statusLine && (
-          <div className="rounded-[10px] border border-white/12 bg-white/[0.06] px-3 py-1.5 text-[12px] text-white/85">
+          <div className="rounded-lg border border-white/12 bg-white/[0.06] px-3 py-1.5 text-[12px] text-white/85">
             {statusLine}
           </div>
         )}
         {errorLine && (
-          <div className="rounded-[10px] border border-red-400/30 bg-red-500/15 px-3 py-1.5 text-[12px] text-red-200">
+          <div className="rounded-lg border border-red-400/30 bg-red-500/15 px-3 py-1.5 text-[12px] text-red-200">
             {errorLine}
           </div>
         )}
@@ -431,50 +611,83 @@ function EditTagsCard({ track }: { track: Track }) {
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[12px] font-medium text-white">{cand.title}</div>
                     <div className="truncate text-[11px] text-white/55">
-                      {[cand.artist, cand.year, cand.format, cand.label].filter(Boolean).join(' · ')}
+                      {[cand.artist, cand.album, cand.year, cand.format, cand.label].filter(Boolean).join(' · ')}
                     </div>
                   </div>
-                  <span className="shrink-0 font-mono text-[10px] text-white/35">{cand.id.slice(0, 8)}</span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span className="rounded bg-white/12 px-1.5 py-0.5 text-[10px] font-medium text-white/80">
+                      {cand.source === 'itunes' ? 'iTunes' : cand.source === 'deezer' ? 'Deezer' : 'MB'}
+                    </span>
+                    <span className="font-mono text-[10px] text-white/60">
+                      {cand.id.replace(/^(itunes-track:|deezer-track:|itunes:|deezer:)/, '').slice(0, 8)}
+                    </span>
+                  </div>
                 </button>
               ))}
             </div>
           </div>
         )}
 
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-4">
           <div className="size-20 shrink-0 overflow-hidden rounded-[12px] border border-white/14 bg-white/5">
             {form.artworkDataUrl ? (
               <img src={form.artworkDataUrl} alt="" className="size-full object-cover" />
             ) : (
-              <div className="grid size-full place-items-center text-[11px] text-white/40">No art</div>
+              <div className="grid size-full place-items-center text-[11px] text-white/60">No art</div>
             )}
           </div>
-          <div className="flex flex-wrap gap-2">
-            <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={onPickCover} />
-            <button
-              type="button"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/16 bg-white/10 px-3 py-1.5 text-[12px] font-medium hover:bg-white/18"
-              onClick={() => fileRef.current?.click()}
-            >
-              <ImagePlus size={13} />
-              Replace Cover
-            </button>
-            {form.artworkDataUrl && (
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={onPickCover} />
               <button
                 type="button"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/5 px-3 py-1.5 text-[12px] text-white/75 hover:bg-white/12"
-                onClick={() => {
-                  set('artworkDataUrl', null);
-                  setArtworkChanged(false);
-                  setArtworkCleared(true);
-                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/16 bg-white/10 px-3 py-1.5 text-[12px] font-medium hover:bg-white/18"
+                onClick={() => fileRef.current?.click()}
               >
-                <Trash2 size={13} />
-                Clear
+                <ImagePlus size={13} />
+                Replace Cover
               </button>
-            )}
+              {form.artworkDataUrl && (
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/5 px-3 py-1.5 text-[12px] text-white/75 hover:bg-white/12"
+                  onClick={() => {
+                    set('artworkDataUrl', null);
+                    setArtworkChanged(false);
+                    setArtworkCleared(true);
+                  }}
+                >
+                  <Trash2 size={13} />
+                  Clear
+                </button>
+              )}
+              <select
+                value={targetResizePx}
+                onChange={(e) => setTargetResizePx(Number(e.target.value))}
+                className="rounded-lg border border-white/14 bg-[#1c1c1e] px-2 py-1.5 text-[12px] text-white/85 focus:border-white/35 focus:outline-none"
+                title="Resize cover on save"
+              >
+                {COVER_RESIZE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    Resize cover on save: {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="text-[11px] text-white/50">
+              {artDims ? `${artDims.width} × ${artDims.height} px` : 'No resolution'}
+              {artBytes ? ` · ${formatBytesCompact(artBytes)}` : ''}
+            </div>
           </div>
         </div>
+
+        <GranularFieldSelector
+          fields={selectedFields}
+          onChange={(k) => setSelectedFields((prev) => ({ ...prev, [k]: !prev[k] }))}
+          onSelectAll={selectAllFields}
+          onSelectEmptyOnly={selectEmptyOnlyFields}
+          onSelectNone={selectNoneFields}
+        />
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
@@ -495,17 +708,25 @@ function EditTagsCard({ track }: { track: Track }) {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
           <div>
             <label className={labelCls}>Track #</label>
             <input className={inputCls} value={form.trackNumber} onChange={(e) => set('trackNumber', e.target.value)} />
+          </div>
+          <div>
+            <label className={labelCls}>Track Total</label>
+            <input className={inputCls} value={form.trackTotal} onChange={(e) => set('trackTotal', e.target.value)} />
           </div>
           <div>
             <label className={labelCls}>Disc #</label>
             <input className={inputCls} value={form.discNumber} onChange={(e) => set('discNumber', e.target.value)} />
           </div>
           <div>
-            <label className={labelCls}>Year</label>
+            <label className={labelCls}>Disc Total</label>
+            <input className={inputCls} value={form.discTotal} onChange={(e) => set('discTotal', e.target.value)} />
+          </div>
+          <div>
+            <label className={labelCls}>Date / Year</label>
             <input className={inputCls} value={form.year} onChange={(e) => set('year', e.target.value)} />
           </div>
           <div>
@@ -527,10 +748,52 @@ function EditTagsCard({ track }: { track: Track }) {
             <label className={labelCls}>ISRC</label>
             <input className={inputCls} value={form.isrc} onChange={(e) => set('isrc', e.target.value)} />
           </div>
+          <div>
+            <label className={labelCls}>Composer</label>
+            <input className={inputCls} value={form.composer} onChange={(e) => set('composer', e.target.value)} />
+          </div>
+          <div>
+            <label className={labelCls}>Release Type</label>
+            <input className={inputCls} value={form.releaseType} onChange={(e) => set('releaseType', e.target.value)} placeholder="Album / Single / EP" />
+          </div>
+          <div>
+            <label className={labelCls}>UPC / Barcode</label>
+            <input className={inputCls} value={form.upc} onChange={(e) => set('upc', e.target.value)} />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="sm:col-span-2">
+            <label className={labelCls}>Comment</label>
+            <input className={inputCls} value={form.comment} onChange={(e) => set('comment', e.target.value)} />
+          </div>
+          <div>
+            <label className={labelCls}>Explicit</label>
+            <select
+              className={`${inputCls} bg-[#1c1c1e]`}
+              value={form.explicit}
+              onChange={(e) => set('explicit', e.target.value as FormState['explicit'])}
+            >
+              <option value="">Unspecified</option>
+              <option value="false">Clean</option>
+              <option value="true">Explicit</option>
+            </select>
+          </div>
         </div>
 
         <div>
-          <label className={labelCls}>Lyrics (LRC / Plain)</label>
+          <div className="mb-1 flex items-center justify-between">
+            <label className="text-[11px] font-medium text-white/55">Lyrics (LRC / Plain)</label>
+            <button
+              type="button"
+              onClick={() => void onFindLyrics()}
+              disabled={findingLyrics || loading}
+              className="inline-flex items-center gap-1 rounded-md border border-white/14 bg-white/[0.06] px-2 py-0.5 text-[11px] text-white/80 hover:bg-white/[0.14] disabled:opacity-50"
+            >
+              {findingLyrics ? <Loader2 size={11} className="animate-spin" /> : <Search size={11} />}
+              Find lyrics online
+            </button>
+          </div>
           <textarea
             rows={4}
             className={`${inputCls} resize-y font-mono text-[12px]`}
@@ -539,6 +802,8 @@ function EditTagsCard({ track }: { track: Track }) {
             placeholder="[00:12.34] Synced lyrics..."
           />
         </div>
+          </>
+        )}
       </div>
 
       <div className="flex items-center justify-end gap-2 border-t border-white/12 px-5 py-3">
@@ -565,7 +830,7 @@ function EditTagsCard({ track }: { track: Track }) {
 }
 
 export function EditTagsDialog() {
-  const track = useEditTags((s) => s.track);
+  const track = useEditTagsStore((s) => s.track);
 
   useEffect(() => {
     if (!track) return;

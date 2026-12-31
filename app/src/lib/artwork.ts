@@ -5,17 +5,26 @@
  * displayed size). Snapping to these keeps requests on cached variants.
  */
 const SQUARE_SIZES = [60, 120, 226, 544, 1200];
+const LOCAL_THUMB_SIZES = [120, 240, 400, 800];
 export const HIGHEST_SQUARE_SIZE = SQUARE_SIZES[SQUARE_SIZES.length - 1]!;
 
 const RESIZABLE = /googleusercontent\.com|ggpht\.com/;
+const LOCAL_ARTWORK = /^bitchord-artwork:\/\//i;
 
 /**
- * Asks YouTube's image CDN for a size close to what's displayed (prompt §3):
- * the smallest standard size at least as large as the rendered pixels.
- * Non-square artwork (artist heroes) and i.ytimg.com thumbnails are fixed
- * sizes and pass through unchanged.
+ * Asks YouTube's image CDN or the local `bitchord-artwork://` protocol for a
+ * size close to what's displayed so full 2000×2000 covers aren't decoded for
+ * small grid tiles and track rows.
  */
 export function sizedArtwork(url: string, cssPx: number, aspect = 1): string {
+  if (LOCAL_ARTWORK.test(url)) {
+    const dpr = Math.min(typeof window === 'undefined' ? 2 : window.devicePixelRatio || 1, 2);
+    const needed = cssPx * dpr;
+    const size = LOCAL_THUMB_SIZES.find((s) => s >= needed);
+    if (!size) return url;
+    const sep = url.includes('?') ? '&' : '?';
+    return `${url.split('?')[0]}${sep}w=${size}`;
+  }
   if (!RESIZABLE.test(url) || Math.abs(aspect - 1) > 0.01) return url;
   const dpr = Math.min(typeof window === 'undefined' ? 2 : window.devicePixelRatio || 1, 3);
   const needed = cssPx * dpr;

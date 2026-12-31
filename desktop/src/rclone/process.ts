@@ -171,7 +171,7 @@ export class RcloneProcessManager {
       state: 'starting',
       pid: null,
       port,
-      baseUrl,
+      baseUrl: null,
       error: null,
     });
 

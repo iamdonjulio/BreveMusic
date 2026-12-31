@@ -329,4 +329,66 @@ describe('rclone directory crawler & fallback tag parser', () => {
     expect(fallbackOut.result.indexedCount).toBe(1);
     expect(fallbackOut.tracks[0]!.sourcePath).toBe('Fallback.wav');
   });
+
+  it('reads trailing LIST INFO tags from large WAV files via tail HTTP Range request', async () => {
+    const totalSize = 300_000;
+    const headWav = makeMinimalWav(44100, 2, 16, 2);
+    const tailBuf = Buffer.alloc(131_072, 0);
+    // Write a RIFF LIST INFO chunk at offset 1000 in the tail buffer
+    const sub = (id: string, val: string) => {
+      const text = Buffer.from(val + '\0', 'utf8');
+      const pad = text.length % 2;
+      const out = Buffer.alloc(8 + text.length + pad);
+      out.write(id, 0, 'ascii');
+      out.writeUInt32LE(text.length, 4);
+      text.copy(out, 8);
+      return out;
+    };
+    const subchunks = Buffer.concat([
+      sub('INAM', 'Kaatu Mooliyo'),
+      sub('IART', 'Shaan Rahman'),
+      sub('IPRD', 'Om Shanti Oshaana'),
+      sub('ICRD', '2014'),
+    ]);
+    const listChunk = Buffer.alloc(12 + subchunks.length);
+    listChunk.write('LIST', 0, 'ascii');
+    listChunk.writeUInt32LE(4 + subchunks.length, 4);
+    listChunk.write('INFO', 8, 'ascii');
+    subchunks.copy(listChunk, 12);
+    listChunk.copy(tailBuf, 1000);
+
+    const ranges: string[] = [];
+    const mockFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      const range = String((init?.headers as Record<string, string>)?.Range ?? '');
+      ranges.push(range);
+      if (range.startsWith('bytes=0-')) {
+        return new Response(new Uint8Array(headWav), {
+          status: 206,
+          headers: { 'Content-Range': `bytes 0-${headWav.byteLength - 1}/${totalSize}` },
+        });
+      }
+      return new Response(new Uint8Array(tailBuf), {
+        status: 206,
+        headers: { 'Content-Range': `bytes=${totalSize - tailBuf.length}-${totalSize - 1}/${totalSize}` },
+      });
+    });
+
+    const { parseAudioTrackWithRange } = await import('./indexer');
+    const track = await parseAudioTrackWithRange(
+      {
+        relativePath: '01. Kaatu Mooliyo.wav',
+        encodedPath: '01.%20Kaatu%20Mooliyo.wav',
+        streamUrl: 'http://127.0.0.1:8080/01.%20Kaatu%20Mooliyo.wav',
+        size: totalSize,
+      },
+      { saveArtwork: () => 'bitchord-artwork://art/none.jpg' },
+      mockFetch as unknown as typeof fetch,
+    );
+
+    expect(ranges.length).toBe(2);
+    expect(track.album).toBe('Om Shanti Oshaana');
+    expect(track.artist).toBe('Shaan Rahman');
+    expect(track.title).toBe('Kaatu Mooliyo');
+    expect(track.year).toBe(2014);
+  });
 });

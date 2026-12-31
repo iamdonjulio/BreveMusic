@@ -87,7 +87,7 @@ export class SourceRegistry {
   async scanSource(
     id: SourceId,
     onProgress?: (progress: ScanProgress) => void,
-    options?: { force?: boolean },
+    options?: { force?: boolean; signal?: AbortSignal },
   ): Promise<ScanResult> {
     const inFlight = this.activeScans.get(id);
     if (inFlight) return inFlight;
@@ -104,7 +104,7 @@ export class SourceRegistry {
   private async runScanSource(
     id: SourceId,
     onProgress?: (progress: ScanProgress) => void,
-    options?: { force?: boolean },
+    options?: { force?: boolean; signal?: AbortSignal },
   ): Promise<ScanResult> {
     if (isRcloneSourceId(id)) {
       this.syncRcloneProviders();
@@ -121,7 +121,11 @@ export class SourceRegistry {
     }
 
     const started = Date.now();
-    const { tracks, result, delta } = await provider.scan({ onProgress, force: options?.force });
+    const { tracks, result, delta } = await provider.scan({
+      onProgress,
+      force: options?.force,
+      signal: options?.signal,
+    });
 
     if (delta) {
       const hasChangesOrEmptySuccess =
