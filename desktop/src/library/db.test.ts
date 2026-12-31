@@ -234,40 +234,36 @@ describe('LibraryDatabase (SQLite)', () => {
     }
   });
 
-  it('scores AutoPlay recommendations BPM-first (direct, 0.5x, 2x), applies same-album penalty, and falls back to metadata', () => {
+  it('prioritizes metadata-first (genre, artist, era) and uses BPM, key, and energy as tie-breakers', () => {
     const db = makeTempDb();
     try {
       db.upsertTracks([
-        sampleTrack({ id: 'seed', sourcePath: 'a/seed.flac', title: 'Seed', album: 'Rockstar', artist: 'A.R. Rahman', genre: 'OST', year: 2011 }),
-        sampleTrack({ id: 'direct_bpm', sourcePath: 'b/1.flac', title: 'Direct BPM', album: 'Dil Se', artist: 'A.R. Rahman', albumArtist: 'A.R. Rahman', genre: 'OST', year: 1998 }),
-        sampleTrack({ id: 'double_bpm', sourcePath: 'c/2.flac', title: 'Double BPM', album: 'Alaipayuthey', artist: 'Hariharan', albumArtist: 'A.R. Rahman', genre: 'Pop', year: 2000 }),
-        sampleTrack({ id: 'half_bpm', sourcePath: 'd/3.flac', title: 'Half BPM', album: 'Roja', artist: 'Minmini', albumArtist: 'A.R. Rahman', genre: 'Pop', year: 1992 }),
-        sampleTrack({ id: 'same_album_bpm', sourcePath: 'a/4.flac', title: 'Same Album BPM', album: 'Rockstar', artist: 'Mohit Chauhan', albumArtist: 'Mohit Chauhan', genre: 'OST', year: 2011 }),
-        sampleTrack({ id: 'far_bpm', sourcePath: 'e/5.flac', title: 'Far BPM', album: 'Other', artist: 'Other', albumArtist: 'Other', genre: 'Jazz', year: 1980 }),
-        sampleTrack({ id: 'meta_match', sourcePath: 'f/6.flac', title: 'Meta Match', album: '24', artist: 'A.R. Rahman', albumArtist: 'A.R. Rahman', genre: 'OST', year: 2013 }),
-        sampleTrack({ id: 'meta_other', sourcePath: 'g/7.flac', title: 'Meta Other', album: 'Random', artist: 'Unknown', genre: 'Metal', year: 1985 }),
+        sampleTrack({ id: 'seed', sourcePath: 'a/seed.flac', title: 'Seed', album: 'Rockstar', artist: 'A.R. Rahman', albumArtist: 'A.R. Rahman', genre: 'OST', year: 2011 }),
+        sampleTrack({ id: 'meta_no_bpm', sourcePath: 'b/1.flac', title: 'Meta No BPM', album: 'Raanjhanaa', artist: 'A.R. Rahman', albumArtist: 'A.R. Rahman', genre: 'OST', year: 2013 }),
+        sampleTrack({ id: 'unrelated_exact_bpm', sourcePath: 'c/2.flac', title: 'Unrelated Exact BPM', album: 'Club Hits', artist: 'DJ X', albumArtist: 'DJ X', genre: 'EDM', year: 1995 }),
+        sampleTrack({ id: 'tie_with_bpm', sourcePath: 'd/3.flac', title: 'Tie With BPM', album: 'Dil Se', artist: 'Hariharan', albumArtist: 'Hariharan', genre: 'Pop', year: 2000 }),
+        sampleTrack({ id: 'tie_no_bpm', sourcePath: 'e/4.flac', title: 'Tie No BPM', album: 'Roja', artist: 'Hariharan', albumArtist: 'Hariharan', genre: 'Pop', year: 2000 }),
+        sampleTrack({ id: 'same_album_bpm', sourcePath: 'a/5.flac', title: 'Same Album BPM', album: 'Rockstar', artist: 'Mohit Chauhan', albumArtist: 'Mohit Chauhan', genre: 'OST', year: 2011 }),
       ]);
 
-      // Seed at 100 BPM; direct=101, double=200, half=50, same_album=101, far=145
       db.saveTrackAudioFeatures('seed', 100, 0.9);
-      db.saveTrackAudioFeatures('direct_bpm', 101, 0.9);
-      db.saveTrackAudioFeatures('double_bpm', 200, 0.85);
-      db.saveTrackAudioFeatures('half_bpm', 50, 0.85);
-      db.saveTrackAudioFeatures('same_album_bpm', 101, 0.9);
-      db.saveTrackAudioFeatures('far_bpm', 145, 0.8);
+      db.saveTrackAudioFeatures('unrelated_exact_bpm', 100, 0.9);
+      db.saveTrackAudioFeatures('tie_with_bpm', 100, 0.9);
+      db.saveTrackAudioFeatures('same_album_bpm', 100, 0.9);
 
-      const bpmRecs = db.getAutoplayRecommendations('seed', [], 7, { jitter: 0 });
-      const bpmIds = bpmRecs.map((t) => t.id);
-      expect(bpmIds[0]).toBe('direct_bpm');
-      expect(bpmIds.indexOf('double_bpm')).toBeGreaterThan(-1);
-      expect(bpmIds.indexOf('half_bpm')).toBeGreaterThan(-1);
-      // Same-album track should rank below other-album direct/harmonic matches
-      expect(bpmIds.indexOf('direct_bpm')).toBeLessThan(bpmIds.indexOf('same_album_bpm'));
-      expect(bpmIds.indexOf('double_bpm')).toBeLessThan(bpmIds.indexOf('far_bpm'));
+      const recs = db.getAutoplayRecommendations('seed', [], 6, { jitter: 0 });
+      const ids = recs.map((t) => t.id);
 
-      // When seed has no BPM, metadata fallback prioritizes matching genre/artist/year
-      const metaRecs = db.getAutoplayRecommendations('meta_match', ['seed'], 3, { jitter: 0 });
-      expect(metaRecs[0]?.id).toBe('direct_bpm');
+      // Metadata-first: same genre + same artist with NO BPM must beat unrelated genre with exact BPM
+      expect(ids.indexOf('meta_no_bpm')).toBeGreaterThan(-1);
+      expect(ids.indexOf('unrelated_exact_bpm')).toBeGreaterThan(-1);
+      expect(ids.indexOf('meta_no_bpm')).toBeLessThan(ids.indexOf('unrelated_exact_bpm'));
+
+      // Tie-breaker: equal metadata (tie_with_bpm vs tie_no_bpm) breaks in favor of matching BPM
+      expect(ids.indexOf('tie_with_bpm')).toBeLessThan(ids.indexOf('tie_no_bpm'));
+
+      // Same-album penalty still pushes same_album_bpm below other-album metadata match
+      expect(ids.indexOf('meta_no_bpm')).toBeLessThan(ids.indexOf('same_album_bpm'));
     } finally {
       db.close();
     }

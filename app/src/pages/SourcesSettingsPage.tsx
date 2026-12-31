@@ -7,6 +7,7 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  KeyRound,
   Play,
   Plus,
   RefreshCw,
@@ -103,6 +104,17 @@ export default function SourcesSettingsPage() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const [defaultsOpen, setDefaultsOpen] = useState(false);
+
+  // ---- Developer / Experimental: Audiometa.io (BYOK) -------------------------
+  const [audiometaOpen, setAudiometaOpen] = useState(false);
+  const [audiometaConfigured, setAudiometaConfigured] = useState(false);
+  const [audiometaKeyInput, setAudiometaKeyInput] = useState('');
+
+  useEffect(() => {
+    void desktop?.audiometa?.getConfig?.().then((cfg) => {
+      if (cfg) setAudiometaConfigured(cfg.configured);
+    });
+  }, []);
   const [defaultRclonePath, setDefaultRclonePath] = useState('');
   const [defaultConfigPath, setDefaultConfigPath] = useState('');
   const [downloadsDir, setDownloadsDir] = useState('');
@@ -1084,6 +1096,105 @@ export default function SourcesSettingsPage() {
               <span>Phase 2</span>
             </span>
           </div>
+        </section>
+
+        {/* ---- Developer / Experimental: Audiometa.io (BYOK) ---- */}
+        <h2 className={settingsUi.sectionHeader}>Developer / Experimental</h2>
+        <section className={settingsUi.group}>
+          <button
+            type="button"
+            className={`${settingsUi.row} w-full cursor-pointer gap-3 text-left`}
+            onClick={() => setAudiometaOpen((v) => !v)}
+          >
+            <span className={settingsUi.rowIcon} aria-hidden="true">
+              <KeyRound size={18} />
+            </span>
+            <div className={settingsUi.rowText}>
+              <span>Audiometa.io</span>
+              <span className={settingsUi.rowDetail}>
+                {audiometaConfigured
+                  ? 'Enabled — optional BPM, key & album lookup active'
+                  : 'Disabled — using local essentia.js & default providers'}
+              </span>
+            </div>
+            <span className={settingsUi.value}>
+              <span className={audiometaConfigured ? 'text-emerald-400' : 'text-secondary'}>
+                {audiometaConfigured ? 'Enabled' : 'Disabled'}
+              </span>
+              {audiometaOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+            </span>
+          </button>
+          {audiometaOpen && (
+            <div className="border-t border-white/8 px-4 py-3.5 space-y-3">
+              <div className="space-y-1.5">
+                <label className="block type-callout text-secondary" htmlFor="audiometa-api-key">
+                  Audiometa.io API Key (optional BYOK)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    id="audiometa-api-key"
+                    type="password"
+                    value={audiometaKeyInput}
+                    onChange={(e) => setAudiometaKeyInput(e.target.value)}
+                    placeholder={audiometaConfigured ? '•••••••••••••••• (saved — enter new key to replace)' : 'amsk_…'}
+                    autoComplete="off"
+                    className="min-w-0 flex-1 rounded-lg bg-quinary px-3 py-1.5 type-body text-primary placeholder:text-white/40 outline-none ring-1 ring-white/10 focus:ring-white/30"
+                  />
+                  <button
+                    type="button"
+                    disabled={!audiometaKeyInput.trim()}
+                    onClick={() => {
+                      void desktop?.audiometa?.setKey?.(audiometaKeyInput.trim()).then((res) => {
+                        setAudiometaConfigured(Boolean(res?.configured));
+                        setAudiometaKeyInput('');
+                        void queryClient.invalidateQueries({ queryKey: ['audiometa'] });
+                        toast(res?.configured ? 'Audiometa API key saved' : 'Audiometa API key cleared');
+                      });
+                    }}
+                    className="inline-flex h-8 items-center rounded-lg bg-white px-3 type-callout font-semibold text-black hover:bg-white/90 disabled:opacity-45"
+                  >
+                    Save Key
+                  </button>
+                  {audiometaConfigured && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void desktop?.audiometa?.setKey?.('').then((res) => {
+                          setAudiometaConfigured(Boolean(res?.configured));
+                          setAudiometaKeyInput('');
+                          void queryClient.invalidateQueries({ queryKey: ['audiometa'] });
+                          toast('Audiometa disabled');
+                        });
+                      }}
+                      className="inline-flex h-8 items-center rounded-lg bg-quinary px-3 type-callout text-secondary hover:bg-quaternary hover:text-primary"
+                    >
+                      Disable
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="type-caption text-white/55">
+                  Off by default. Zero network requests are sent to api.audiometa.io unless a key is saved.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void desktop?.audiometa?.clearCache?.().then((res) => {
+                      void queryClient.invalidateQueries({ queryKey: ['audio-features'] });
+                      toast(
+                        `Cleared ${res?.clearedMisses ?? 0} miss entries and ${res?.clearedFeatures ?? 0} Audiometa feature rows`,
+                      );
+                    });
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-quinary px-3 type-callout text-secondary hover:bg-quaternary hover:text-primary"
+                >
+                  <Trash2 size={13} />
+                  <span>Clear Audiometa Cache</span>
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       </div>
     </div>

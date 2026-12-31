@@ -1,5 +1,6 @@
 import type { EnrichCandidate, EnrichTagsRequest, EnrichTagsResult, EnrichTrackEntry } from '@bitchord/shared/sources';
 import { logInfo, logWarn } from '../logging/logger';
+import { fetchAudiometaAlbumTracks, searchAudiometaAlbumCandidates, searchAudiometaTrackCandidates } from './audiometa';
 
 const USER_AGENT = 'BreveMusic/1.0 (https://github.com/iamdonjulio/BreveMusic)';
 
@@ -418,8 +419,11 @@ async function lookupTrackByIsrc(isrc: string): Promise<EnrichCandidate[]> {
   return out.filter((c) => Boolean(c.title));
 }
 
-async function fetchAlbumTracklist(releaseId: string): Promise<EnrichTrackEntry[]> {
+async function fetchAlbumTracklist(releaseId: string, audiometaApiKey = ''): Promise<EnrichTrackEntry[]> {
   try {
+    if (releaseId.startsWith('audiometa:') && audiometaApiKey.trim()) {
+      return fetchAudiometaAlbumTracks(releaseId.slice('audiometa:'.length), audiometaApiKey.trim());
+    }
     if (releaseId.startsWith('itunes:')) {
       const colId = releaseId.slice('itunes:'.length);
       const res = await fetch(`https://itunes.apple.com/lookup?id=${encodeURIComponent(colId)}&entity=song`, {
@@ -610,7 +614,11 @@ function extractCandidates(recordings: MbRecording[], limit = 6): EnrichCandidat
   return out;
 }
 
-export async function enrichTrackMetadata(req: EnrichTagsRequest): Promise<EnrichTagsResult> {
+export async function enrichTrackMetadata(
+  req: EnrichTagsRequest,
+  options: { audiometaApiKey?: string } = {},
+): Promise<EnrichTagsResult> {
+  const audiometaApiKey = (options.audiometaApiKey ?? '').trim();
   const cleanTitle = sanitizeEnrichQueryTerm(req.title);
   const rawArtist = sanitizeEnrichQueryTerm(req.artist);
   const rawAlbum = sanitizeEnrichQueryTerm(req.album);
@@ -623,12 +631,12 @@ export async function enrichTrackMetadata(req: EnrichTagsRequest): Promise<Enric
       req.needArtwork !== false
         ? req.artworkUrl?.trim()
           ? fetchImageDataUrl(req.artworkUrl.trim())
-          : req.releaseId?.trim() && !/^(itunes|deezer)/i.test(req.releaseId.trim())
+          : req.releaseId?.trim() && !/^(itunes|deezer|audiometa):/i.test(req.releaseId.trim())
             ? fetchCoverArtDataUrl(req.releaseId.trim())
             : Promise.resolve(null)
         : Promise.resolve(null),
       req.includeTracks && req.releaseId?.trim()
-        ? fetchAlbumTracklist(req.releaseId.trim())
+        ? fetchAlbumTracklist(req.releaseId.trim(), audiometaApiKey)
         : Promise.resolve([]),
     ]);
     if (art) fields.artworkDataUrl = art;
@@ -697,6 +705,13 @@ export async function enrichTrackMetadata(req: EnrichTagsRequest): Promise<Enric
           artworkUrl: `https://coverartarchive.org/release/${id}/front-250`,
           highResArtworkUrl: `https://coverartarchive.org/release/${id}/front-500`,
         });
+      }
+    }
+
+    if (merged.length === 0 && audiometaApiKey && (provider === 'auto' || provider === 'audiometa')) {
+      const amCands = await searchAudiometaAlbumCandidates(combinedTerm, audiometaApiKey);
+      for (const c of amCands) {
+        merged.push({ ...c, id: `audiometa:${c.id}` });
       }
     }
 
@@ -814,6 +829,13 @@ export async function enrichTrackMetadata(req: EnrichTagsRequest): Promise<Enric
   }
 
   const mergedAll = [...isrcHits, ...itunesTracks, ...deezerTracks, ...mbCandidates];
+  if (audiometaApiKey && (provider === 'audiometa' || (provider === 'auto' && mergedAll.length === 0))) {
+    const amQuery = [cleanTitle, cleanArtist].filter(Boolean).join(' ').trim();
+    if (amQuery) {
+      const amTracks = await searchAudiometaTrackCandidates(amQuery, audiometaApiKey);
+      mergedAll.push(...amTracks);
+    }
+  }
   const deduped = new Map<string, EnrichCandidate>();
   for (const c of mergedAll) {
     const key = `${c.source ?? 'mb'}::${normalizeForMatch(c.title)}::${normalizeForMatch(c.artist)}::${normalizeForMatch(c.album)}`;

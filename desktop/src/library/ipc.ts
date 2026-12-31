@@ -18,6 +18,7 @@ import { LOCAL_SRC_SCHEME, localStreamUrl } from '../local/indexer';
 import { handleLocalSourceRequest } from '../local/protocol';
 import { clearDiagnosticLog, getLastDiagnosticError, getLogFilePath, initDiagnosticLog, logError, logInfo, logWarn, openDiagnosticLog } from '../logging/logger';
 import { enrichTrackMetadata } from '../metadata/enrich';
+import { AudiometaRateLimitError, batchEnrichAudiometa, resolveAudiometaForTrack } from '../metadata/audiometa';
 import { WritebackManager } from '../metadata/writebackQueue';
 import { readTrackDetailedTags, registerWritebackNotifier, saveAlbumTags, saveTrackTags } from '../metadata/writer';
 import { encodeRelativePath } from '../rclone/indexer';
@@ -662,22 +663,80 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
       isrc?: string | null;
       releaseId?: string | null;
       artworkUrl?: string | null;
-      provider?: 'auto' | 'musicbrainz' | 'itunes' | 'deezer';
+      provider?: 'auto' | 'musicbrainz' | 'itunes' | 'deezer' | 'audiometa';
       includeTracks?: boolean;
       needArtwork?: boolean;
       needLyrics?: boolean;
     };
-    return enrichTrackMetadata({
-      title: String(r.title ?? ''),
-      artist: r.artist ?? null,
-      album: r.album ?? null,
-      isrc: r.isrc ?? null,
-      releaseId: r.releaseId ?? null,
-      artworkUrl: r.artworkUrl ?? null,
-      provider: r.provider,
-      includeTracks: r.includeTracks,
-      needArtwork: r.needArtwork,
-      needLyrics: r.needLyrics,
+    return enrichTrackMetadata(
+      {
+        title: String(r.title ?? ''),
+        artist: r.artist ?? null,
+        album: r.album ?? null,
+        isrc: r.isrc ?? null,
+        releaseId: r.releaseId ?? null,
+        artworkUrl: r.artworkUrl ?? null,
+        provider: r.provider,
+        includeTracks: r.includeTracks,
+        needArtwork: r.needArtwork,
+        needLyrics: r.needLyrics,
+      },
+      { audiometaApiKey: db.getAudiometaApiKey() },
+    );
+  });
+
+  // ---- Audiometa.io (BYOK Developer / Experimental) ---------------------------
+
+  ipcMain.handle('bitchord-audiometa:get-config', (event) => {
+    if (!fromPage(event)) return { configured: false };
+    return { configured: db.getAudiometaApiKey().length > 0 };
+  });
+
+  ipcMain.handle('bitchord-audiometa:set-key', (event, apiKey: unknown) => {
+    if (!fromPage(event) || typeof apiKey !== 'string') return { configured: false };
+    db.setAudiometaApiKey(apiKey);
+    return { configured: db.getAudiometaApiKey().length > 0 };
+  });
+
+  ipcMain.handle('bitchord-audiometa:clear-cache', (event) => {
+    if (!fromPage(event)) return { clearedMisses: 0, clearedFeatures: 0 };
+    return db.clearAudiometaCache();
+  });
+
+  ipcMain.handle('bitchord-audiometa:resolve-track', async (event, trackId: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string' || !trackId) return null;
+    const key = db.getAudiometaApiKey();
+    if (!key) return null;
+    const track = db.getTrackById(trackId);
+    if (!track) return null;
+    try {
+      return await resolveAudiometaForTrack(db, track, key);
+    } catch (err) {
+      if (err instanceof AudiometaRateLimitError) return null;
+      return null;
+    }
+  });
+
+  ipcMain.handle('bitchord-audiometa:batch-enrich', async (event, trackIds: unknown) => {
+    if (!fromPage(event) || !Array.isArray(trackIds)) {
+      return { total: 0, enriched: 0, skipped: 0, missed: 0, rateLimited: false };
+    }
+    const key = db.getAudiometaApiKey();
+    if (!key) {
+      return { total: 0, enriched: 0, skipped: trackIds.length, missed: 0, rateLimited: false };
+    }
+    const tracks = trackIds
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+      .slice(0, 50)
+      .map((id) => db.getTrackById(id))
+      .filter((t): t is NonNullable<typeof t> => t !== null);
+    return batchEnrichAudiometa(db, tracks, {
+      apiKey: key,
+      onProgress: (done, total) => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send('bitchord-audiometa:progress', { done, total });
+        }
+      },
     });
   });
 

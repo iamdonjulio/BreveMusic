@@ -1,14 +1,17 @@
 import type { AlbumEnrichFields, EnrichCandidate } from '@bitchord/shared/sources';
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
+import { desktop } from '@/desktop';
 import { lookupLyrics } from '@/lyrics/repository';
 
-export type MetadataProvider = 'auto' | 'itunes' | 'deezer' | 'musicbrainz';
+export type MetadataProvider = 'auto' | 'itunes' | 'deezer' | 'musicbrainz' | 'audiometa';
 
 export const METADATA_PROVIDER_OPTIONS: Array<{ value: MetadataProvider; label: string }> = [
   { value: 'auto', label: 'Automatic (provider priority)' },
   { value: 'itunes', label: 'iTunes' },
   { value: 'deezer', label: 'Deezer' },
   { value: 'musicbrainz', label: 'MusicBrainz' },
+  { value: 'audiometa', label: 'Audiometa.io' },
 ];
 
 export type GranularFieldKey =
@@ -86,6 +89,7 @@ export const DEFAULT_ALBUM_FIELDS: Record<GranularFieldKey, boolean> = {
 export function sourceBadgeLabel(source?: EnrichCandidate['source']): string {
   if (source === 'itunes') return 'iTunes';
   if (source === 'deezer') return 'Deezer';
+  if (source === 'audiometa') return 'Audiometa';
   return 'MB';
 }
 
@@ -98,6 +102,16 @@ export function MetadataSourceSelect({
   onChange: (next: MetadataProvider) => void;
   disabled?: boolean;
 }) {
+  const { data: audiometaConfig } = useQuery({
+    queryKey: ['audiometa', 'config'],
+    queryFn: () => desktop?.audiometa?.getConfig?.() ?? { configured: false },
+    enabled: Boolean(desktop?.audiometa?.getConfig),
+    staleTime: 30_000,
+  });
+  const options = audiometaConfig?.configured
+    ? METADATA_PROVIDER_OPTIONS
+    : METADATA_PROVIDER_OPTIONS.filter((opt) => opt.value !== 'audiometa');
+
   return (
     <select
       value={value}
@@ -106,7 +120,7 @@ export function MetadataSourceSelect({
       className="rounded-lg border border-white/14 bg-[#1c1c1e] px-2.5 py-1.5 text-[12px] text-white/90 focus:border-white/35 focus:outline-none disabled:opacity-50"
       title="Where to look up song info."
     >
-      {METADATA_PROVIDER_OPTIONS.map((opt) => (
+      {options.map((opt) => (
         <option key={opt.value} value={opt.value}>
           {opt.label}
         </option>

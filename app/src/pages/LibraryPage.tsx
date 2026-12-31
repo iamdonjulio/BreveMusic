@@ -1,4 +1,5 @@
-import { CheckSquare, Plus, Square, Tag, Wrench } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { Activity, CheckSquare, Plus, Square, Tag, Wrench } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useParams } from 'react-router';
 import { PageHeader } from '@/components/PageHeader';
@@ -54,6 +55,14 @@ export default function LibraryPage() {
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [fixingDuration, setFixingDuration] = useState(false);
+  const [audiometaProgress, setAudiometaProgress] = useState<{ done: number; total: number } | null>(null);
+
+  const { data: audiometaConfig } = useQuery({
+    queryKey: ['audiometa', 'config'],
+    queryFn: () => desktop?.audiometa?.getConfig?.() ?? { configured: false },
+    enabled: Boolean(desktop?.audiometa?.getConfig),
+    staleTime: 30_000,
+  });
   const loadMore = useLoadMore(
     library.hasNextPage && !library.isFetchingNextPage && !library.isFetchNextPageError
       ? () => void library.fetchNextPage()
@@ -101,6 +110,27 @@ export default function LibraryPage() {
       toast(`Re-measured duration for ${fixed} of ${selectedTracks.length} songs`);
     } finally {
       setFixingDuration(false);
+    }
+  };
+
+  const handleBatchAudiometa = async () => {
+    if (!desktop?.audiometa?.batchEnrich || selectedTracks.length === 0) return;
+    const ids = selectedTracks.slice(0, 50).map((t) => t.videoId);
+    setAudiometaProgress({ done: 0, total: ids.length });
+    const unsub = desktop.audiometa.onProgress((p) => setAudiometaProgress(p));
+    try {
+      const res = await desktop.audiometa.batchEnrich(ids);
+      void queryClient.invalidateQueries({ queryKey: ['audio-features'] });
+      if (res.rateLimited) {
+        toast(`Audiometa rate limit reached after ${res.enriched} enriched (${res.skipped} skipped)`);
+      } else {
+        toast(`Audiometa: ${res.enriched} enriched, ${res.skipped} skipped, ${res.missed} not matched`);
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Audiometa enrichment failed');
+    } finally {
+      unsub();
+      setAudiometaProgress(null);
     }
   };
 
@@ -171,6 +201,22 @@ export default function LibraryPage() {
                   >
                     <Wrench size={13} />
                     <span>{fixingDuration ? 'Measuring…' : 'Fix Duration'}</span>
+                  </button>
+                )}
+                {audiometaConfig?.configured && desktop?.audiometa?.batchEnrich && (
+                  <button
+                    type="button"
+                    disabled={selectedTracks.length === 0 || audiometaProgress !== null}
+                    onClick={() => void handleBatchAudiometa()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-quinary px-3 type-callout text-primary hover:bg-quaternary disabled:opacity-45"
+                    title="Max 50 tracks per run"
+                  >
+                    <Activity size={13} />
+                    <span>
+                      {audiometaProgress
+                        ? `Enriching ${audiometaProgress.done} / ${audiometaProgress.total}...`
+                        : 'Fetch Audio Features (Audiometa)'}
+                    </span>
                   </button>
                 )}
                 <button

@@ -1,4 +1,5 @@
-﻿import { Maximize2 } from 'lucide-react';
+﻿import { useQuery } from '@tanstack/react-query';
+import { Maximize2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { LogoMark } from '@/components/icons/LogoMark';
@@ -7,6 +8,7 @@ import { VideoSurface } from '@/components/music/VideoSurface';
 import { albumHref, artistHref } from '@/components/music/links';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { ScrollingText } from '@/components/ScrollingText';
+import { desktop } from '@/desktop';
 import { artistCredits, creditSegments } from '@/lib/artistCredits';
 import { sizedArtwork } from '@/lib/artwork';
 import type { Track } from '@/data/music/types';
@@ -22,6 +24,26 @@ import { VersionLoadingSheen, useVersionSwitching } from './VersionSheen';
 
 // The title and each artist: plain until hovered, then underlined on their own.
 export const pageLink = 'cursor-pointer text-start hover:underline focus-visible:underline aria-busy:cursor-progress';
+
+function BpmBadge({ videoId }: { videoId: string }) {
+  const { data } = useQuery({
+    queryKey: ['audio-features', videoId],
+    queryFn: () => (videoId ? (desktop?.library?.getAudioFeatures?.(videoId) ?? null) : null),
+    enabled: Boolean(videoId && desktop?.library?.getAudioFeatures),
+    staleTime: 60_000,
+  });
+  if (!data?.bpm || data.bpm <= 0) return null;
+  const label = data.musicalKey ? `${Math.round(data.bpm)} BPM · ${data.musicalKey}` : `${Math.round(data.bpm)} BPM`;
+  return (
+    <span
+      data-visible
+      className="ms-1.5 inline-flex items-center rounded bg-quinary px-1.5 py-0.5 type-[600_10px/12px] text-secondary tabular-nums"
+      title={`Detected tempo: ${Math.round(data.bpm * 10) / 10} BPM${data.musicalKey ? ` (${data.musicalKey})` : ''}`}
+    >
+      {label}
+    </span>
+  );
+}
 
 /**
  * A name in the LCD that opens a page: a plain link when the page is known,
@@ -182,6 +204,7 @@ function LcdPlaying({ nowPlaying }: { nowPlaying: NonNullable<ReturnType<typeof 
                 className="inline-flex items-center will-change-[opacity,transform] [&[data-hidden]]:pointer-events-none [&[data-hidden]]:absolute [&[data-hidden]]:inset-y-0 [&[data-hidden]]:left-0"
               >
                 <QualityBadge compact preserveDuringMix />
+                <BpmBadge videoId={videoId} />
               </span>
               <MixingLabel
                 labelRef={scrubber.mixLabel}

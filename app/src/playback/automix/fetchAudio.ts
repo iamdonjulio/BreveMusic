@@ -1,3 +1,4 @@
+import { desktop } from '@/desktop';
 import { resolveLocalDownload } from '@/playback/downloadedStore';
 
 export interface TrackAudio {
@@ -17,13 +18,14 @@ export interface FetchAudioOptions {
 
 export async function fetchTrackAudio(
   videoId: string,
-  _signalOrTags?: AbortSignal | object,
+  signalOrTags?: AbortSignal | object,
   options: FetchAudioOptions = {},
 ): Promise<TrackAudio> {
+  const signal = signalOrTags instanceof AbortSignal ? signalOrTags : undefined;
   if (options.allowLocal !== false) {
     const local = await resolveLocalDownload(videoId);
     if (local) {
-      const response = await fetch(local.url);
+      const response = await fetch(local.url, { signal });
       if (response.ok) {
         return {
           bytes: await response.arrayBuffer(),
@@ -32,6 +34,18 @@ export async function fetchTrackAudio(
         };
       }
     }
+  }
+  const resolved = await desktop?.library?.resolveStream?.(videoId);
+  if (resolved?.url) {
+    const response = await fetch(resolved.url, { signal });
+    if (response.ok) {
+      return {
+        bytes: await response.arrayBuffer(),
+        musicVideo: false,
+        mime: response.headers.get('content-type') || 'audio/flac',
+      };
+    }
+    throw new Error(`Audio stream fetch failed (${response.status})`);
   }
   throw new Error('Audio stream fetch is not available for this track yet.');
 }

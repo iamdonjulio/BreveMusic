@@ -369,7 +369,9 @@ function ReenrichAlbumCard({ target }: { target: ReenrichAlbumTarget }) {
                     <span className="rounded-md bg-white/12 px-1.5 py-0.5 text-[10px] font-medium text-white/80">
                       {sourceBadgeLabel(cand.source)}
                     </span>
-                    <span className="font-mono text-[10px] text-white/60">{cand.id.replace(/^(itunes|deezer):/, '').slice(0, 8)}</span>
+                    <span className="font-mono text-[10px] text-white/60">
+                      {cand.id.replace(/^(itunes|deezer|audiometa):/, '').slice(0, 8)}
+                    </span>
                   </div>
                 )}
               </button>

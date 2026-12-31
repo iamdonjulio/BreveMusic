@@ -274,7 +274,24 @@ export interface SaveAlbumTagsResult {
   tracks: SourceTrack[];
 }
 
-export type EnrichSource = 'musicbrainz' | 'itunes' | 'deezer';
+export type EnrichSource = 'musicbrainz' | 'itunes' | 'deezer' | 'audiometa';
+
+export interface TrackAudioFeatures {
+  trackId: string;
+  bpm: number | null;
+  bpmConfidence: number | null;
+  musicalKey: string | null;
+  keyNum: number | null;
+  mode: number | null;
+  energy: number | null;
+  danceability: number | null;
+  valence: number | null;
+  loudness: number | null;
+  timeSignature: number | null;
+  audiometaId: string | null;
+  source: 'audiometa' | 'essentia' | null;
+  analyzedAt: number | null;
+}
 
 export interface EnrichTrackEntry {
   trackNumber: number | null;

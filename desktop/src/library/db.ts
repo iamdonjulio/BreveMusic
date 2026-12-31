@@ -14,6 +14,7 @@ import type {
   SourcePlaybackState,
   SourcePlaylist,
   SourceTrack,
+  TrackAudioFeatures,
   WritebackJobRecord,
   WritebackJobStatus,
   WritebackQueueSummary,
@@ -323,7 +324,33 @@ export class LibraryDatabase {
         bpm_confidence REAL,
         analyzed_at INTEGER
       );
+
+      CREATE TABLE IF NOT EXISTS audiometa_miss_cache (
+        cache_key TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        checked_at INTEGER NOT NULL
+      );
     `);
+
+    const featureCols = this.db.prepare('PRAGMA table_info(track_audio_features)').all() as unknown as Array<{ name: string }>;
+    const existingFeatureCols = new Set(featureCols.map((c) => c.name));
+    const featureAdditions: Array<[string, string]> = [
+      ['musical_key', 'TEXT'],
+      ['key_num', 'INTEGER'],
+      ['mode', 'INTEGER'],
+      ['energy', 'REAL'],
+      ['danceability', 'REAL'],
+      ['valence', 'REAL'],
+      ['loudness', 'REAL'],
+      ['time_signature', 'INTEGER'],
+      ['audiometa_id', 'TEXT'],
+      ['source', 'TEXT'],
+    ];
+    for (const [col, def] of featureAdditions) {
+      if (!existingFeatureCols.has(col)) {
+        this.db.exec(`ALTER TABLE track_audio_features ADD COLUMN ${col} ${def}`);
+      }
+    }
 
     const cols = this.db.prepare('PRAGMA table_info(tracks)').all() as unknown as Array<{ name: string }>;
     const existingCols = new Set(cols.map((c) => c.name));
@@ -1256,34 +1283,143 @@ export class LibraryDatabase {
     return rows.map(rowToTrack);
   }
 
-  saveTrackAudioFeatures(trackId: string, bpm: number | null, bpmConfidence: number | null = null): void {
+  saveTrackAudioFeatures(
+    trackId: string,
+    bpm: number | null,
+    bpmConfidence: number | null = null,
+    extra: Partial<Omit<TrackAudioFeatures, 'trackId' | 'bpm' | 'bpmConfidence'>> = {},
+  ): void {
     const cleanBpm = bpm !== null && Number.isFinite(bpm) && bpm > 0 ? Math.round(bpm * 10) / 10 : null;
     const cleanConf =
       bpmConfidence !== null && Number.isFinite(bpmConfidence) ? Math.max(0, Math.min(1, bpmConfidence)) : null;
+    const cleanNum = (v: number | null | undefined): number | null =>
+      v !== undefined && v !== null && Number.isFinite(v) ? v : null;
+    const cleanInt = (v: number | null | undefined): number | null =>
+      v !== undefined && v !== null && Number.isFinite(v) ? Math.round(v) : null;
+    const source = extra.source ?? 'essentia';
     this.db
       .prepare(
-        `INSERT INTO track_audio_features (track_id, bpm, bpm_confidence, analyzed_at)
-         VALUES (?, ?, ?, ?)
+        `INSERT INTO track_audio_features (
+           track_id, bpm, bpm_confidence, musical_key, key_num, mode,
+           energy, danceability, valence, loudness, time_signature,
+           audiometa_id, source, analyzed_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(track_id) DO UPDATE SET
            bpm = COALESCE(excluded.bpm, track_audio_features.bpm),
            bpm_confidence = COALESCE(excluded.bpm_confidence, track_audio_features.bpm_confidence),
+           musical_key = COALESCE(excluded.musical_key, track_audio_features.musical_key),
+           key_num = COALESCE(excluded.key_num, track_audio_features.key_num),
+           mode = COALESCE(excluded.mode, track_audio_features.mode),
+           energy = COALESCE(excluded.energy, track_audio_features.energy),
+           danceability = COALESCE(excluded.danceability, track_audio_features.danceability),
+           valence = COALESCE(excluded.valence, track_audio_features.valence),
+           loudness = COALESCE(excluded.loudness, track_audio_features.loudness),
+           time_signature = COALESCE(excluded.time_signature, track_audio_features.time_signature),
+           audiometa_id = COALESCE(excluded.audiometa_id, track_audio_features.audiometa_id),
+           source = COALESCE(excluded.source, track_audio_features.source),
            analyzed_at = excluded.analyzed_at`,
       )
-      .run(trackId, cleanBpm, cleanConf, Date.now());
+      .run(
+        trackId,
+        cleanBpm,
+        cleanConf,
+        extra.musicalKey ?? null,
+        cleanInt(extra.keyNum),
+        cleanInt(extra.mode),
+        cleanNum(extra.energy),
+        cleanNum(extra.danceability),
+        cleanNum(extra.valence),
+        cleanNum(extra.loudness),
+        cleanInt(extra.timeSignature),
+        extra.audiometaId ?? null,
+        source,
+        extra.analyzedAt ?? Date.now(),
+      );
   }
 
-  getTrackAudioFeatures(trackId: string): { trackId: string; bpm: number | null; bpmConfidence: number | null; analyzedAt: number | null } | null {
+  getTrackAudioFeatures(trackId: string): TrackAudioFeatures | null {
     const row = this.db
-      .prepare('SELECT track_id, bpm, bpm_confidence, analyzed_at FROM track_audio_features WHERE track_id = ?')
+      .prepare(
+        `SELECT track_id, bpm, bpm_confidence, musical_key, key_num, mode,
+                energy, danceability, valence, loudness, time_signature,
+                audiometa_id, source, analyzed_at
+         FROM track_audio_features WHERE track_id = ?`,
+      )
       .get(trackId) as
-      | { track_id: string; bpm: number | null; bpm_confidence: number | null; analyzed_at: number | null }
+      | {
+          track_id: string;
+          bpm: number | null;
+          bpm_confidence: number | null;
+          musical_key: string | null;
+          key_num: number | null;
+          mode: number | null;
+          energy: number | null;
+          danceability: number | null;
+          valence: number | null;
+          loudness: number | null;
+          time_signature: number | null;
+          audiometa_id: string | null;
+          source: 'audiometa' | 'essentia' | null;
+          analyzed_at: number | null;
+        }
       | undefined;
     if (!row) return null;
     return {
       trackId: row.track_id,
       bpm: row.bpm,
       bpmConfidence: row.bpm_confidence,
+      musicalKey: row.musical_key,
+      keyNum: row.key_num,
+      mode: row.mode,
+      energy: row.energy,
+      danceability: row.danceability,
+      valence: row.valence,
+      loudness: row.loudness,
+      timeSignature: row.time_signature,
+      audiometaId: row.audiometa_id,
+      source: row.source,
       analyzedAt: row.analyzed_at,
+    };
+  }
+
+  getAudiometaApiKey(): string {
+    const val = this.getSetting<string>('audiometa_api_key');
+    return typeof val === 'string' ? val.trim() : '';
+  }
+
+  setAudiometaApiKey(apiKey: string): void {
+    this.setSetting('audiometa_api_key', apiKey.trim());
+  }
+
+  getAudiometaMiss(cacheKey: string, ttlMs = 14 * 24 * 60 * 60 * 1000): boolean {
+    const row = this.db
+      .prepare('SELECT checked_at FROM audiometa_miss_cache WHERE cache_key = ?')
+      .get(cacheKey) as { checked_at: number } | undefined;
+    if (!row) return false;
+    if (Date.now() - row.checked_at > ttlMs) {
+      this.db.prepare('DELETE FROM audiometa_miss_cache WHERE cache_key = ?').run(cacheKey);
+      return false;
+    }
+    return true;
+  }
+
+  setAudiometaMiss(cacheKey: string, kind: 'album' | 'track'): void {
+    this.db
+      .prepare(
+        `INSERT INTO audiometa_miss_cache (cache_key, kind, checked_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(cache_key) DO UPDATE SET kind = excluded.kind, checked_at = excluded.checked_at`,
+      )
+      .run(cacheKey, kind, Date.now());
+  }
+
+  clearAudiometaCache(): { clearedMisses: number; clearedFeatures: number } {
+    const m = this.db.prepare('DELETE FROM audiometa_miss_cache').run();
+    const f = this.db.prepare("DELETE FROM track_audio_features WHERE source = 'audiometa'").run();
+    return {
+      clearedMisses: Number(m.changes ?? 0),
+      clearedFeatures: Number(f.changes ?? 0),
     };
   }
 
@@ -1321,11 +1457,33 @@ export class LibraryDatabase {
     const pool = nonRecent.length >= limit ? nonRecent : [...nonRecent, ...available.filter((r) => recentSet.has(r.id))];
 
     const featureRows = this.db
-      .prepare('SELECT track_id, bpm, bpm_confidence FROM track_audio_features WHERE bpm IS NOT NULL')
-      .all() as unknown as Array<{ track_id: string; bpm: number; bpm_confidence: number | null }>;
-    const featuresById = new Map(featureRows.map((f) => [f.track_id, { bpm: f.bpm, confidence: f.bpm_confidence }]));
+      .prepare('SELECT track_id, bpm, bpm_confidence, key_num, mode, energy FROM track_audio_features')
+      .all() as unknown as Array<{
+      track_id: string;
+      bpm: number | null;
+      bpm_confidence: number | null;
+      key_num: number | null;
+      mode: number | null;
+      energy: number | null;
+    }>;
+    const featuresById = new Map(
+      featureRows.map((f) => [
+        f.track_id,
+        {
+          bpm: f.bpm,
+          confidence: f.bpm_confidence,
+          keyNum: f.key_num,
+          mode: f.mode,
+          energy: f.energy,
+        },
+      ]),
+    );
 
-    const seedBpm = featuresById.get(seedTrackId)?.bpm ?? null;
+    const seedFeat = featuresById.get(seedTrackId);
+    const seedBpm = seedFeat?.bpm ?? null;
+    const seedKeyNum = seedFeat?.keyNum ?? null;
+    const seedMode = seedFeat?.mode ?? null;
+    const seedEnergy = seedFeat?.energy ?? null;
     const seedGenre = seed?.genre?.trim().toLowerCase() || '';
     const seedAlbumArtist = seed?.albumArtist?.trim().toLowerCase() || '';
     const seedArtist = seed?.artist?.trim().toLowerCase() || '';
@@ -1348,16 +1506,16 @@ export class LibraryDatabase {
         bpmDiff = Math.min(directDiff, harmonicDiff);
 
         if (directDiff <= 3) {
-          score += 100 - directDiff * 4;
+          score += 18;
         } else if (directDiff <= 8) {
-          score += 75 - (directDiff - 3) * 4;
+          score += 12;
         } else if (harmonicDiff <= 5) {
-          score += 65 - harmonicDiff * 4;
+          score += 10;
         } else if (directDiff <= 15) {
-          score += 30 - (directDiff - 8) * 2;
+          score += 5;
         }
         if (feat?.confidence != null) {
-          score += feat.confidence * 3;
+          score += feat.confidence * 2;
         }
       }
 
@@ -1367,20 +1525,51 @@ export class LibraryDatabase {
       const rComposer = row.composer?.trim().toLowerCase() || '';
       const rAlbum = row.album?.trim().toLowerCase() || '';
 
-      if (seedGenre && rGenre && rGenre === seedGenre) score += 22;
+      if (seedGenre && rGenre && rGenre === seedGenre) score += 35;
       if (
         (seedAlbumArtist && (rAlbumArtist === seedAlbumArtist || rArtist === seedAlbumArtist)) ||
         (seedArtist && (rArtist === seedArtist || rAlbumArtist === seedArtist))
       ) {
-        score += 18;
+        score += 28;
       }
-      if (seedComposer && rComposer && rComposer === seedComposer) score += 14;
+      if (seedComposer && rComposer && rComposer === seedComposer) score += 20;
       if (seedYear && row.year && Math.abs(row.year - seedYear) <= 5) {
-        score += 10 - Math.abs(row.year - seedYear);
+        score += Math.max(5, 15 - Math.abs(row.year - seedYear) * 2);
       }
 
       if (seedAlbum && rAlbum && rAlbum === seedAlbum) {
         score -= 35;
+      }
+
+      if (
+        seedKeyNum !== null &&
+        seedMode !== null &&
+        feat?.keyNum !== null &&
+        feat?.keyNum !== undefined &&
+        feat?.mode !== null &&
+        feat?.mode !== undefined
+      ) {
+        if (feat.keyNum === seedKeyNum && feat.mode === seedMode) {
+          score += 6;
+        } else if (
+          (seedMode === 1 && feat.mode === 0 && (seedKeyNum + 9) % 12 === feat.keyNum) ||
+          (seedMode === 0 && feat.mode === 1 && (feat.keyNum + 9) % 12 === seedKeyNum)
+        ) {
+          // Relative major/minor (e.g., C major <-> A minor)
+          score += 4;
+        } else if (
+          feat.mode === seedMode &&
+          ((seedKeyNum + 7) % 12 === feat.keyNum || (seedKeyNum + 5) % 12 === feat.keyNum)
+        ) {
+          // Adjacent fifth on the circle of fifths
+          score += 3;
+        }
+      }
+
+      if (seedEnergy !== null && feat?.energy !== null && feat?.energy !== undefined) {
+        const energyDiff = Math.abs(seedEnergy - feat.energy);
+        if (energyDiff <= 0.15) score += 4;
+        else if (energyDiff <= 0.3) score += 2;
       }
 
       if (jitterMax > 0) {

@@ -174,6 +174,18 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
       return () => ipcRenderer.removeListener('bitchord-library:scan-progress', handler);
     },
   },
+  audiometa: {
+    getConfig: () => ipcRenderer.invoke('bitchord-audiometa:get-config'),
+    setKey: (apiKey: string) => ipcRenderer.invoke('bitchord-audiometa:set-key', apiKey),
+    clearCache: () => ipcRenderer.invoke('bitchord-audiometa:clear-cache'),
+    resolveTrack: (trackId: string) => ipcRenderer.invoke('bitchord-audiometa:resolve-track', trackId),
+    batchEnrich: (trackIds: string[]) => ipcRenderer.invoke('bitchord-audiometa:batch-enrich', trackIds),
+    onProgress: (callback: (progress: { done: number; total: number }) => void) => {
+      const handler = (_event: unknown, value: { done: number; total: number }) => callback(value);
+      ipcRenderer.on('bitchord-audiometa:progress', handler);
+      return () => ipcRenderer.removeListener('bitchord-audiometa:progress', handler);
+    },
+  },
   local: {
     getConfig: () => ipcRenderer.invoke('bitchord-local:get-config'),
     addFolder: (folderPath?: string) => ipcRenderer.invoke('bitchord-local:add-folder', folderPath),

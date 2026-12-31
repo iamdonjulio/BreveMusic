@@ -19,6 +19,7 @@ import type {
   SourcePlaybackState,
   SourcePlaylist,
   SourceTrack,
+  TrackAudioFeatures,
   WritebackQueueSummary,
 } from '@bitchord/shared/sources';
 import type { Track } from '@/data/music/types';
@@ -315,11 +316,25 @@ interface DesktopApi {
     likedIds?(): Promise<string[]>;
     autoplayRecommendations?(seedTrackId: string, excludeIds?: string[], limit?: number): Promise<SourceTrack[]>;
     saveAudioFeatures?(trackId: string, bpm: number | null, bpmConfidence?: number | null): Promise<boolean>;
-    getAudioFeatures?(trackId: string): Promise<{ trackId: string; bpm: number | null; bpmConfidence: number | null; analyzedAt: number | null } | null>;
+    getAudioFeatures?(trackId: string): Promise<TrackAudioFeatures | null>;
     remeasureDuration?(trackId: string): Promise<SourceTrack | null>;
     rebuildCache?(): Promise<{ preservedLocked: number; clearedUnlocked: number; results: ScanResult[]; cancelled?: boolean } | null>;
     cancelScan?(): Promise<boolean>;
     onScanProgress(callback: (progress: ScanProgress) => void): () => void;
+  };
+  audiometa?: {
+    getConfig(): Promise<{ configured: boolean }>;
+    setKey(apiKey: string): Promise<{ configured: boolean }>;
+    clearCache(): Promise<{ clearedMisses: number; clearedFeatures: number }>;
+    resolveTrack(trackId: string): Promise<TrackAudioFeatures | null>;
+    batchEnrich(trackIds: string[]): Promise<{
+      total: number;
+      enriched: number;
+      skipped: number;
+      missed: number;
+      rateLimited: boolean;
+    }>;
+    onProgress(callback: (progress: { done: number; total: number }) => void): () => void;
   };
   /** SQLite-backed cloud-to-local download queue & offline files (desktop/src/downloads/manager.ts). */
   cloudDownloads?: {

@@ -114,13 +114,19 @@ function scheduleLazyBpmAnalysis(
     if (signal?.aborted) return;
     const timer = setTimeout(() => {
       if (signal?.aborted) return;
-      void desktop?.library?.getAudioFeatures?.(videoId).then((feat) => {
+      void (async () => {
+        const feat = await desktop?.library?.getAudioFeatures?.(videoId).catch(() => null);
         if (signal?.aborted || feat?.analyzedAt) return;
-        void import('@/playback/automix').then(({ analyzer }) => {
-          if (signal?.aborted) return;
-          analyzer.request(videoId, { title: meta?.title ?? 'Track', artist: meta?.artist ?? '' }, false);
-        });
-      });
+        const amHit = await desktop?.audiometa?.resolveTrack?.(videoId).catch(() => null);
+        if (signal?.aborted) return;
+        if (amHit?.bpm && amHit.bpm > 0) {
+          void queryClient.invalidateQueries({ queryKey: ['audio-features', videoId] });
+          return;
+        }
+        const { analyzer } = await import('@/playback/automix');
+        if (signal?.aborted) return;
+        analyzer.request(videoId, { title: meta?.title ?? 'Track', artist: meta?.artist ?? '' }, false);
+      })();
     }, 2500);
     signal?.addEventListener('abort', () => clearTimeout(timer), { once: true });
   };

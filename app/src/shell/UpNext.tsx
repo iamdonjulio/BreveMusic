@@ -22,7 +22,10 @@ function AutoplaySubtitle({ seedId }: { seedId: string | null }) {
     enabled: Boolean(seedId && desktop?.library?.getAudioFeatures),
     staleTime: 60_000,
   });
-  const text = data?.bpm && data.bpm > 0 ? 'Similar BPM from your library' : 'Similar music from your library';
+  const text =
+    data?.bpm && data.bpm > 0
+      ? `Similar BPM from your library · ${Math.round(data.bpm)} BPM${data.musicalKey ? ` · ${data.musicalKey}` : ''}`
+      : 'Similar music from your library';
   return <p className="mx-2.5 mb-2 type-callout text-secondary">{text}</p>;
 }
 

@@ -616,10 +616,16 @@ function EditTagsCard({ track }: { track: Track }) {
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     <span className="rounded bg-white/12 px-1.5 py-0.5 text-[10px] font-medium text-white/80">
-                      {cand.source === 'itunes' ? 'iTunes' : cand.source === 'deezer' ? 'Deezer' : 'MB'}
+                      {cand.source === 'itunes'
+                        ? 'iTunes'
+                        : cand.source === 'deezer'
+                          ? 'Deezer'
+                          : cand.source === 'audiometa'
+                            ? 'Audiometa'
+                            : 'MB'}
                     </span>
                     <span className="font-mono text-[10px] text-white/60">
-                      {cand.id.replace(/^(itunes-track:|deezer-track:|itunes:|deezer:)/, '').slice(0, 8)}
+                      {cand.id.replace(/^(itunes-track:|deezer-track:|itunes:|deezer:|audiometa:)/, '').slice(0, 8)}
                     </span>
                   </div>
                 </button>
