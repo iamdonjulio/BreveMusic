@@ -316,6 +316,13 @@ export class LibraryDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_writeback_status ON writeback_queue(status);
+
+      CREATE TABLE IF NOT EXISTS track_audio_features (
+        track_id TEXT PRIMARY KEY,
+        bpm REAL,
+        bpm_confidence REAL,
+        analyzed_at INTEGER
+      );
     `);
 
     const cols = this.db.prepare('PRAGMA table_info(tracks)').all() as unknown as Array<{ name: string }>;
@@ -1249,7 +1256,56 @@ export class LibraryDatabase {
     return rows.map(rowToTrack);
   }
 
-  getAutoplayRecommendations(seedTrackId: string, excludeTrackIds: string[] = [], limit = 12): SourceTrack[] {
+  saveTrackAudioFeatures(trackId: string, bpm: number | null, bpmConfidence: number | null = null): void {
+    const cleanBpm = bpm !== null && Number.isFinite(bpm) && bpm > 0 ? Math.round(bpm * 10) / 10 : null;
+    const cleanConf =
+      bpmConfidence !== null && Number.isFinite(bpmConfidence) ? Math.max(0, Math.min(1, bpmConfidence)) : null;
+    this.db
+      .prepare(
+        `INSERT INTO track_audio_features (track_id, bpm, bpm_confidence, analyzed_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(track_id) DO UPDATE SET
+           bpm = COALESCE(excluded.bpm, track_audio_features.bpm),
+           bpm_confidence = COALESCE(excluded.bpm_confidence, track_audio_features.bpm_confidence),
+           analyzed_at = excluded.analyzed_at`,
+      )
+      .run(trackId, cleanBpm, cleanConf, Date.now());
+  }
+
+  getTrackAudioFeatures(trackId: string): { trackId: string; bpm: number | null; bpmConfidence: number | null; analyzedAt: number | null } | null {
+    const row = this.db
+      .prepare('SELECT track_id, bpm, bpm_confidence, analyzed_at FROM track_audio_features WHERE track_id = ?')
+      .get(trackId) as
+      | { track_id: string; bpm: number | null; bpm_confidence: number | null; analyzed_at: number | null }
+      | undefined;
+    if (!row) return null;
+    return {
+      trackId: row.track_id,
+      bpm: row.bpm,
+      bpmConfidence: row.bpm_confidence,
+      analyzedAt: row.analyzed_at,
+    };
+  }
+
+  updateTrackDurationOnly(trackId: string, duration: number, bitrate?: number | null): boolean {
+    if (!Number.isFinite(duration) || duration <= 0) return false;
+    const info =
+      bitrate !== undefined && bitrate !== null
+        ? this.db.prepare('UPDATE tracks SET duration = ?, bitrate = ? WHERE id = ?').run(duration, bitrate, trackId)
+        : this.db.prepare('UPDATE tracks SET duration = ? WHERE id = ?').run(duration, trackId);
+    if (Number(info.changes ?? 0) > 0) {
+      this.rebuildAlbums();
+      return true;
+    }
+    return false;
+  }
+
+  getAutoplayRecommendations(
+    seedTrackId: string,
+    excludeTrackIds: string[] = [],
+    limit = 12,
+    options: { jitter?: number } = {},
+  ): SourceTrack[] {
     const seed = this.getTrackById(seedTrackId);
     const excludeSet = new Set<string>([seedTrackId, ...excludeTrackIds].filter(Boolean));
     const recentRows = this.db
@@ -1264,44 +1320,103 @@ export class LibraryDatabase {
     const nonRecent = available.filter((r) => !recentSet.has(r.id));
     const pool = nonRecent.length >= limit ? nonRecent : [...nonRecent, ...available.filter((r) => recentSet.has(r.id))];
 
+    const featureRows = this.db
+      .prepare('SELECT track_id, bpm, bpm_confidence FROM track_audio_features WHERE bpm IS NOT NULL')
+      .all() as unknown as Array<{ track_id: string; bpm: number; bpm_confidence: number | null }>;
+    const featuresById = new Map(featureRows.map((f) => [f.track_id, { bpm: f.bpm, confidence: f.bpm_confidence }]));
+
+    const seedBpm = featuresById.get(seedTrackId)?.bpm ?? null;
     const seedGenre = seed?.genre?.trim().toLowerCase() || '';
     const seedAlbumArtist = seed?.albumArtist?.trim().toLowerCase() || '';
     const seedArtist = seed?.artist?.trim().toLowerCase() || '';
+    const seedComposer = seed?.composer?.trim().toLowerCase() || '';
+    const seedAlbum = seed?.album?.trim().toLowerCase() || '';
     const seedYear = seed?.year ?? null;
+    const jitterMax = options.jitter ?? 5;
 
-    const shuffle = <T,>(arr: T[]): T[] => {
-      for (let i = arr.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [arr[i], arr[j]] = [arr[j]!, arr[i]!];
+    const scored = pool.map((row) => {
+      let score = 0;
+      const feat = featuresById.get(row.id);
+      const candBpm = feat?.bpm ?? null;
+      let bpmDiff = Number.POSITIVE_INFINITY;
+
+      if (seedBpm && candBpm && candBpm > 0) {
+        const directDiff = Math.abs(candBpm - seedBpm);
+        const halfDiff = Math.abs(candBpm - seedBpm * 0.5);
+        const doubleDiff = Math.abs(candBpm - seedBpm * 2);
+        const harmonicDiff = Math.min(halfDiff, doubleDiff);
+        bpmDiff = Math.min(directDiff, harmonicDiff);
+
+        if (directDiff <= 3) {
+          score += 100 - directDiff * 4;
+        } else if (directDiff <= 8) {
+          score += 75 - (directDiff - 3) * 4;
+        } else if (harmonicDiff <= 5) {
+          score += 65 - harmonicDiff * 4;
+        } else if (directDiff <= 15) {
+          score += 30 - (directDiff - 8) * 2;
+        }
+        if (feat?.confidence != null) {
+          score += feat.confidence * 3;
+        }
       }
-      return arr;
-    };
 
-    const tier1: TrackRow[] = [];
-    const tier2: TrackRow[] = [];
-    const tier3: TrackRow[] = [];
-
-    for (const row of pool) {
       const rGenre = row.genre?.trim().toLowerCase() || '';
       const rAlbumArtist = row.album_artist?.trim().toLowerCase() || '';
       const rArtist = row.artist?.trim().toLowerCase() || '';
+      const rComposer = row.composer?.trim().toLowerCase() || '';
+      const rAlbum = row.album?.trim().toLowerCase() || '';
 
-      const matchesGenre = Boolean(seedGenre && rGenre && rGenre === seedGenre);
-      const matchesArtist = Boolean(
+      if (seedGenre && rGenre && rGenre === seedGenre) score += 22;
+      if (
         (seedAlbumArtist && (rAlbumArtist === seedAlbumArtist || rArtist === seedAlbumArtist)) ||
-          (seedArtist && (rArtist === seedArtist || rAlbumArtist === seedArtist)),
-      );
-      if (matchesGenre || matchesArtist) {
-        tier1.push(row);
-      } else if (seedYear && row.year && Math.abs(row.year - seedYear) <= 3) {
-        tier2.push(row);
+        (seedArtist && (rArtist === seedArtist || rAlbumArtist === seedArtist))
+      ) {
+        score += 18;
+      }
+      if (seedComposer && rComposer && rComposer === seedComposer) score += 14;
+      if (seedYear && row.year && Math.abs(row.year - seedYear) <= 5) {
+        score += 10 - Math.abs(row.year - seedYear);
+      }
+
+      if (seedAlbum && rAlbum && rAlbum === seedAlbum) {
+        score -= 35;
+      }
+
+      if (jitterMax > 0) {
+        score += Math.random() * jitterMax;
+      }
+
+      return { row, score, bpmDiff, albumKey: rAlbum || row.id };
+    });
+
+    scored.sort((a, b) => b.score - a.score);
+
+    // Cap consecutive/total picks per album (max 2) when enough variety exists
+    const targetCount = Math.max(1, limit);
+    const albumCounts = new Map<string, number>();
+    const picked: typeof scored = [];
+    const deferred: typeof scored = [];
+
+    for (const item of scored) {
+      const cnt = albumCounts.get(item.albumKey) ?? 0;
+      if (cnt < 2) {
+        albumCounts.set(item.albumKey, cnt + 1);
+        picked.push(item);
+        if (picked.length >= targetCount) break;
       } else {
-        tier3.push(row);
+        deferred.push(item);
       }
     }
 
-    const ordered = [...shuffle(tier1), ...shuffle(tier2), ...shuffle(tier3)];
-    return ordered.slice(0, Math.max(1, limit)).map(rowToTrack);
+    if (picked.length < targetCount) {
+      for (const item of deferred) {
+        picked.push(item);
+        if (picked.length >= targetCount) break;
+      }
+    }
+
+    return picked.map((p) => rowToTrack(p.row));
   }
 
   rebuildLibraryCache(): { preservedLocked: number; clearedUnlocked: number } {
@@ -1475,6 +1590,41 @@ export class LibraryDatabase {
       .prepare("UPDATE writeback_queue SET status = 'pending', attempts = 0, last_error = NULL, updated_at = ? WHERE status IN ('failed', 'conflict')")
       .run(Date.now());
     return Number(info.changes ?? 0);
+  }
+
+  resolveWritebackConflict(
+    jobId: string,
+    resolution: 'keep-mine' | 'use-remote',
+  ): { trackId: string; source: SourceId } | null {
+    const row = this.db
+      .prepare('SELECT id, track_id, payload_json FROM writeback_queue WHERE id = ?')
+      .get(jobId) as { id: string; track_id: string; payload_json: string } | undefined;
+    if (!row) return null;
+    const track = this.getTrackById(row.track_id);
+    if (!track) return null;
+
+    const now = Date.now();
+    if (resolution === 'keep-mine') {
+      let edits: Record<string, unknown> = {};
+      try {
+        edits = JSON.parse(row.payload_json) as Record<string, unknown>;
+      } catch {
+        edits = {};
+      }
+      edits.__forceOverwrite = true;
+      this.db
+        .prepare("UPDATE writeback_queue SET status = 'pending', attempts = 0, last_error = NULL, payload_json = ?, updated_at = ? WHERE id = ?")
+        .run(JSON.stringify(edits), now, jobId);
+      this.db.prepare("UPDATE tracks SET tag_sync_status = 'pending' WHERE id = ?").run(row.track_id);
+    } else {
+      this.db
+        .prepare("UPDATE writeback_queue SET status = 'synced', last_error = NULL, updated_at = ? WHERE id = ?")
+        .run(now, jobId);
+      this.db
+        .prepare('UPDATE tracks SET metadata_locked = 0, tag_sync_status = NULL, modified_at = NULL WHERE id = ?')
+        .run(row.track_id);
+    }
+    return { trackId: row.track_id, source: track.source };
   }
 
   getWritebackSummary(limit = 50): WritebackQueueSummary {

@@ -102,6 +102,37 @@ export async function streamForKey(
 
 export async function warmAddonSearch(_meta: TrackMeta): Promise<void> {}
 
+function scheduleLazyBpmAnalysis(
+  videoId: string,
+  meta?: TrackMeta | null,
+  signal?: AbortSignal,
+  audio?: HTMLAudioElement,
+): void {
+  if (!desktop?.library?.getAudioFeatures || signal?.aborted) return;
+
+  const run = () => {
+    if (signal?.aborted) return;
+    const timer = setTimeout(() => {
+      if (signal?.aborted) return;
+      void desktop?.library?.getAudioFeatures?.(videoId).then((feat) => {
+        if (signal?.aborted || feat?.analyzedAt) return;
+        void import('@/playback/automix').then(({ analyzer }) => {
+          if (signal?.aborted) return;
+          analyzer.request(videoId, { title: meta?.title ?? 'Track', artist: meta?.artist ?? '' }, false);
+        });
+      });
+    }, 2500);
+    signal?.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  };
+
+  if (!audio || (!audio.paused && audio.readyState >= 3)) {
+    run();
+    return;
+  }
+
+  audio.addEventListener('playing', run, { once: true, signal });
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
@@ -349,6 +380,7 @@ export class YouTubeEngine {
             void desktop?.library?.recordPlay?.(videoId).then(() => {
               void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'recent'] });
             });
+            scheduleLazyBpmAnalysis(videoId, meta, ac.signal);
           }
           return {
             videoId,
@@ -390,6 +422,7 @@ export class YouTubeEngine {
           void desktop?.library?.recordPlay?.(videoId).then(() => {
             void queryClient.invalidateQueries({ queryKey: ['music', 'library', 'recent'] });
           });
+          scheduleLazyBpmAnalysis(videoId, meta, ac.signal, this.audio);
         } catch (playErr) {
           this.audio.removeEventListener('loadeddata', onFirstByte);
           if (reqId !== this.loadRequestId || ac.signal.aborted) {

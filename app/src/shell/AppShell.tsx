@@ -22,7 +22,7 @@ import { AddSongsToPlaylistDialog } from './AddSongsToPlaylistDialog';
 import { AudioPipelineDialog } from './AudioPipelineDialog';
 import { AutomixOverviewDialog } from './AutomixOverviewDialog';
 import { CreatePlaylistDialog } from './CreatePlaylistDialog';
-import { useEditTagsStore, useReenrichAlbumStore } from './metadataDialogStore';
+import { useBatchEditTagsStore, useEditTagsStore, useReenrichAlbumStore } from './metadataDialogStore';
 import { SongInfoDialog } from './SongInfoDialog';
 import { SoftwareUpdateHost } from './UpdateDialog';
 import { Toaster } from '@/components/Toaster';
@@ -33,10 +33,14 @@ const LazyEditTagsDialog = lazy(() => import('./EditTagsDialog').then((m) => ({ 
 const LazyReenrichAlbumDialog = lazy(() =>
   import('./ReenrichAlbumDialog').then((m) => ({ default: m.ReenrichAlbumDialog })),
 );
+const LazyBatchEditTagsDialog = lazy(() =>
+  import('./BatchEditTagsDialog').then((m) => ({ default: m.BatchEditTagsDialog })),
+);
 
 function LazyMetadataDialogHost() {
   const hasEdit = useEditTagsStore((s) => Boolean(s.track));
   const hasReenrich = useReenrichAlbumStore((s) => Boolean(s.target));
+  const hasBatchEdit = useBatchEditTagsStore((s) => Boolean(s.tracks?.length));
   return (
     <>
       {hasEdit && (
@@ -47,6 +51,11 @@ function LazyMetadataDialogHost() {
       {hasReenrich && (
         <Suspense fallback={null}>
           <LazyReenrichAlbumDialog />
+        </Suspense>
+      )}
+      {hasBatchEdit && (
+        <Suspense fallback={null}>
+          <LazyBatchEditTagsDialog />
         </Suspense>
       )}
     </>

@@ -61,6 +61,37 @@ function ReenrichAlbumCard({ target }: { target: ReenrichAlbumTarget }) {
   const [candidates, setCandidates] = useState<EnrichCandidate[]>([]);
   const [statusLine, setStatusLine] = useState<string | null>(null);
   const [errorLine, setErrorLine] = useState<string | null>(null);
+  const [previewCandId, setPreviewCandId] = useState<string | null>(null);
+  const [previewTracks, setPreviewTracks] = useState<EnrichTrackEntry[]>([]);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  const onPreviewCandidate = async (cand: EnrichCandidate, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (previewCandId === cand.id) {
+      setPreviewCandId(null);
+      setPreviewTracks([]);
+      return;
+    }
+    if (!desktop?.metadata?.enrich) return;
+    setPreviewCandId(cand.id);
+    setPreviewLoading(true);
+    try {
+      const res = await desktop.metadata.enrich({
+        title: '',
+        album: cand.title,
+        artist: cand.artist ?? '',
+        releaseId: cand.id,
+        includeTracks: true,
+        needArtwork: false,
+        needLyrics: false,
+      });
+      setPreviewTracks(res.tracks ?? []);
+    } catch {
+      setPreviewTracks([]);
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
 
   const runSearch = useCallback(async (album: string, artist: string, activeProvider: MetadataProvider = provider) => {
     if (!desktop?.metadata?.enrich) return;
@@ -310,37 +341,77 @@ function ReenrichAlbumCard({ target }: { target: ReenrichAlbumTarget }) {
             <p className="py-6 text-center text-[12px] text-white/60">No release candidates yet</p>
           )}
           {candidates.map((cand) => (
-            <button
+            <div
               key={cand.id}
-              type="button"
-              disabled={Boolean(applyingId)}
-              onClick={() => void onApplyCandidate(cand)}
-              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-start transition-colors hover:bg-white/10 disabled:opacity-50"
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 transition-colors hover:bg-white/10"
             >
-              <div className="size-10 shrink-0 overflow-hidden rounded-md bg-white/10">
-                {cand.artworkUrl ? (
-                  <img src={cand.artworkUrl} alt="" className="size-full object-cover" loading="lazy" />
-                ) : null}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[13px] font-medium text-white">{cand.title}</div>
-                <div className="truncate text-[11px] text-white/55">
-                  {[cand.artist, cand.year, cand.format, cand.label].filter(Boolean).join(' · ')}
+              <button
+                type="button"
+                disabled={Boolean(applyingId)}
+                onClick={() => void onApplyCandidate(cand)}
+                className="flex min-w-0 flex-1 items-center gap-2.5 text-start disabled:opacity-50"
+              >
+                <div className="size-10 shrink-0 overflow-hidden rounded-md bg-white/10">
+                  {cand.artworkUrl ? (
+                    <img src={cand.artworkUrl} alt="" className="size-full object-cover" loading="lazy" />
+                  ) : null}
                 </div>
-              </div>
-              {applyingId === cand.id ? (
-                <Loader2 size={14} className="shrink-0 animate-spin text-white/75" />
-              ) : (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <span className="rounded-md bg-white/12 px-1.5 py-0.5 text-[10px] font-medium text-white/80">
-                    {sourceBadgeLabel(cand.source)}
-                  </span>
-                  <span className="font-mono text-[10px] text-white/60">{cand.id.replace(/^(itunes|deezer):/, '').slice(0, 8)}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13px] font-medium text-white">{cand.title}</div>
+                  <div className="truncate text-[11px] text-white/55">
+                    {[cand.artist, cand.year, cand.format, cand.label].filter(Boolean).join(' · ')}
+                  </div>
                 </div>
-              )}
-            </button>
+                {applyingId === cand.id ? (
+                  <Loader2 size={14} className="shrink-0 animate-spin text-white/75" />
+                ) : (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span className="rounded-md bg-white/12 px-1.5 py-0.5 text-[10px] font-medium text-white/80">
+                      {sourceBadgeLabel(cand.source)}
+                    </span>
+                    <span className="font-mono text-[10px] text-white/60">{cand.id.replace(/^(itunes|deezer):/, '').slice(0, 8)}</span>
+                  </div>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => void onPreviewCandidate(cand, e)}
+                className="shrink-0 rounded-md border border-white/14 bg-white/[0.06] px-2 py-1 text-[10px] font-medium text-white/80 hover:bg-white/15"
+              >
+                {previewCandId === cand.id ? 'Hide' : 'Preview'}
+              </button>
+            </div>
           ))}
         </div>
+
+        {previewCandId && (
+          <div className="max-h-40 space-y-1 overflow-y-auto rounded-xl border border-white/12 bg-white/[0.03] p-2.5 text-[11px] [scrollbar-width:thin]">
+            <div className="font-medium text-white/80">Current vs. Fetched</div>
+            {previewLoading ? (
+              <div className="flex items-center gap-1.5 py-2 text-white/60">
+                <Loader2 size={12} className="animate-spin" /> Loading tracklist…
+              </div>
+            ) : previewTracks.length === 0 ? (
+              <div className="text-white/60">No tracklist returned for this release.</div>
+            ) : (
+              <div className="space-y-1">
+                {Array.from({ length: Math.max(target.trackIds.length, previewTracks.length) }).map((_, i) => {
+                  const cur = target.trackNames?.[i] ?? `Song ${i + 1}`;
+                  const fetched = previewTracks[i];
+                  return (
+                    <div key={i} className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-white/75">
+                      <span className="truncate" title={cur}>{cur}</span>
+                      <span className="text-white/45">→</span>
+                      <span className="truncate text-white" title={fetched ? `${fetched.title} · ${fetched.artist ?? ''}` : 'Unmatched'}>
+                        {fetched ? `Track ${fetched.trackNumber ?? i + 1}: ${fetched.title}` : '—'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

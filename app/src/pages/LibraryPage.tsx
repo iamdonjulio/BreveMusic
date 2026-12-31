@@ -1,15 +1,34 @@
-import { Plus } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { CheckSquare, Plus, Square, Tag, Wrench } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useParams } from 'react-router';
 import { PageHeader } from '@/components/PageHeader';
+import { desktop } from '@/desktop';
+import { queryClient } from '@/lib/queryClient';
 import { openCreatePlaylist } from '@/shell/CreatePlaylistDialog';
+import { openBatchEditTags } from '@/shell/metadataDialogStore';
 import { CircleLockup, SquareLockup, VideoLockup } from '@/components/music/Lockups';
 import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/components/music/States';
 import { TrackList } from '@/components/music/TrackList';
 import { isLibrarySection, LIBRARY_SECTIONS } from '@/data/music/library';
 import { useLibrary, useYouTubeReady } from '@/data/music/queries';
+import type { Track } from '@/data/music/types';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
+import { toast } from '@/state/toast';
 import { seeAllGrid, seeAllTracks } from './pageStyles';
+
+function isBrokenOrUntagged(t: Track): boolean {
+  const albumName = t.album?.name?.trim() ?? '';
+  const artistName = t.artists[0]?.name?.trim() ?? '';
+  return (
+    !albumName ||
+    /^(unknown album|unknown)$/i.test(albumName) ||
+    !artistName ||
+    /^(unknown artist|unknown)$/i.test(artistName) ||
+    !t.thumbnail ||
+    !t.durationSec ||
+    t.durationSec < 55
+  );
+}
 
 /** Asks for the next page when [target] scrolls into view. */
 function useLoadMore(onVisible: (() => void) | null) {
@@ -31,10 +50,27 @@ export default function LibraryPage() {
   const section = useParams().section ?? '';
   const { missing } = useYouTubeReady();
   const library = useLibrary(isLibrarySection(section) ? section : 'playlists');
+  const [filterMissing, setFilterMissing] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [fixingDuration, setFixingDuration] = useState(false);
   const loadMore = useLoadMore(
     library.hasNextPage && !library.isFetchingNextPage && !library.isFetchNextPageError
       ? () => void library.fetchNextPage()
       : null,
+  );
+
+  const grid = library.data?.pages.flatMap((page) => page.data.grid) ?? [];
+  const tracks = library.data?.pages.flatMap((page) => page.data.tracks) ?? [];
+
+  const brokenTracks = useMemo(
+    () => (section === 'songs' ? tracks.filter(isBrokenOrUntagged) : []),
+    [section, tracks],
+  );
+  const visibleTracks = section === 'songs' && filterMissing ? brokenTracks : tracks;
+  const selectedTracks = useMemo(
+    () => visibleTracks.filter((t) => selectedIds.has(t.videoId)),
+    [visibleTracks, selectedIds],
   );
 
   if (!isLibrarySection(section)) return <Navigate to="/home" replace />;
@@ -43,8 +79,31 @@ export default function LibraryPage() {
   if (library.isError && !library.data) return <LoadError error={library.error} onRetry={() => void library.refetch()} />;
   if (!library.data) return <PlainSkeleton />;
 
-  const grid = library.data.pages.flatMap((page) => page.data.grid);
-  const tracks = library.data.pages.flatMap((page) => page.data.tracks);
+  const toggleSelected = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleFixDurations = async () => {
+    if (!desktop?.library?.remeasureDuration || selectedTracks.length === 0) return;
+    setFixingDuration(true);
+    let fixed = 0;
+    try {
+      for (const t of selectedTracks) {
+        const res = await desktop.library.remeasureDuration(t.videoId);
+        if (res) fixed += 1;
+      }
+      await queryClient.invalidateQueries({ queryKey: ['music'] });
+      toast(`Re-measured duration for ${fixed} of ${selectedTracks.length} songs`);
+    } finally {
+      setFixingDuration(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title={title} />
@@ -62,7 +121,88 @@ export default function LibraryPage() {
           </button>
         </div>
       )}
-      {!grid.length && !tracks.length && <EmptyState title="Nothing here yet" />}
+      {section === 'songs' && tracks.length > 0 && (
+        <div className="mx-(--body-gutter) mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setFilterMissing(false)}
+              className={`inline-flex h-8 items-center rounded-full px-3 type-callout transition-colors ${
+                !filterMissing ? 'bg-white text-black font-semibold' : 'bg-quinary text-secondary hover:bg-quaternary hover:text-primary'
+              }`}
+            >
+              All ({tracks.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMissing(true)}
+              className={`inline-flex h-8 items-center rounded-full px-3 type-callout transition-colors ${
+                filterMissing ? 'bg-white text-black font-semibold' : 'bg-quinary text-secondary hover:bg-quaternary hover:text-primary'
+              }`}
+              title="Songs missing album, artist, cover art, or valid length"
+            >
+              Missing Info ({brokenTracks.length})
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {selectMode && (
+              <>
+                <span className="type-callout text-secondary">{selectedTracks.length} selected</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(new Set(visibleTracks.map((t) => t.videoId)))}
+                  className="inline-flex h-8 items-center rounded-lg bg-quinary px-2.5 type-callout text-primary hover:bg-quaternary"
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(new Set())}
+                  className="inline-flex h-8 items-center rounded-lg bg-quinary px-2.5 type-callout text-secondary hover:bg-quaternary hover:text-primary"
+                >
+                  Clear
+                </button>
+                {desktop?.library?.remeasureDuration && (
+                  <button
+                    type="button"
+                    disabled={selectedTracks.length === 0 || fixingDuration}
+                    onClick={() => void handleFixDurations()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-quinary px-3 type-callout text-primary hover:bg-quaternary disabled:opacity-45"
+                  >
+                    <Wrench size={13} />
+                    <span>{fixingDuration ? 'Measuring…' : 'Fix Duration'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={selectedTracks.length === 0}
+                  onClick={() => openBatchEditTags(selectedTracks)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-3 type-callout font-semibold text-black hover:bg-white/90 disabled:opacity-45"
+                >
+                  <Tag size={13} />
+                  <span>Batch Edit</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSelectMode((v) => !v);
+                setSelectedIds(new Set());
+              }}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 type-callout transition-colors ${
+                selectMode ? 'bg-quaternary text-primary' : 'bg-quinary text-secondary hover:bg-quaternary hover:text-primary'
+              }`}
+            >
+              {selectMode ? <CheckSquare size={14} /> : <Square size={14} />}
+              <span>{selectMode ? 'Done Selecting' : 'Select'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+      {!grid.length && !visibleTracks.length && (
+        <EmptyState title={filterMissing ? 'All songs look complete' : 'Nothing here yet'} />
+      )}
       {grid.length > 0 && (
         <ul className={seeAllGrid} data-wide={grid.every((i) => i.wide) || undefined}>
           {grid.map((item, i) => (
@@ -78,12 +218,15 @@ export default function LibraryPage() {
           ))}
         </ul>
       )}
-      {tracks.length > 0 && (
+      {visibleTracks.length > 0 && (
         <div className={seeAllTracks}>
           <TrackList
-            tracks={tracks}
+            tracks={visibleTracks.map((t) =>
+              selectMode && selectedIds.has(t.videoId) ? { ...t, title: `✓ ${t.title}` } : t,
+            )}
             variant="playlist"
             source={{ title, type: 'library', id: section }}
+            onPlayTrack={selectMode ? (track) => toggleSelected(track.videoId) : undefined}
             onNearEnd={
               library.hasNextPage && !library.isFetchingNextPage && !library.isFetchNextPageError
                 ? () => void library.fetchNextPage()

@@ -233,4 +233,69 @@ describe('LibraryDatabase (SQLite)', () => {
       db.close();
     }
   });
+
+  it('scores AutoPlay recommendations BPM-first (direct, 0.5x, 2x), applies same-album penalty, and falls back to metadata', () => {
+    const db = makeTempDb();
+    try {
+      db.upsertTracks([
+        sampleTrack({ id: 'seed', sourcePath: 'a/seed.flac', title: 'Seed', album: 'Rockstar', artist: 'A.R. Rahman', genre: 'OST', year: 2011 }),
+        sampleTrack({ id: 'direct_bpm', sourcePath: 'b/1.flac', title: 'Direct BPM', album: 'Dil Se', artist: 'A.R. Rahman', albumArtist: 'A.R. Rahman', genre: 'OST', year: 1998 }),
+        sampleTrack({ id: 'double_bpm', sourcePath: 'c/2.flac', title: 'Double BPM', album: 'Alaipayuthey', artist: 'Hariharan', albumArtist: 'A.R. Rahman', genre: 'Pop', year: 2000 }),
+        sampleTrack({ id: 'half_bpm', sourcePath: 'd/3.flac', title: 'Half BPM', album: 'Roja', artist: 'Minmini', albumArtist: 'A.R. Rahman', genre: 'Pop', year: 1992 }),
+        sampleTrack({ id: 'same_album_bpm', sourcePath: 'a/4.flac', title: 'Same Album BPM', album: 'Rockstar', artist: 'Mohit Chauhan', albumArtist: 'Mohit Chauhan', genre: 'OST', year: 2011 }),
+        sampleTrack({ id: 'far_bpm', sourcePath: 'e/5.flac', title: 'Far BPM', album: 'Other', artist: 'Other', albumArtist: 'Other', genre: 'Jazz', year: 1980 }),
+        sampleTrack({ id: 'meta_match', sourcePath: 'f/6.flac', title: 'Meta Match', album: '24', artist: 'A.R. Rahman', albumArtist: 'A.R. Rahman', genre: 'OST', year: 2013 }),
+        sampleTrack({ id: 'meta_other', sourcePath: 'g/7.flac', title: 'Meta Other', album: 'Random', artist: 'Unknown', genre: 'Metal', year: 1985 }),
+      ]);
+
+      // Seed at 100 BPM; direct=101, double=200, half=50, same_album=101, far=145
+      db.saveTrackAudioFeatures('seed', 100, 0.9);
+      db.saveTrackAudioFeatures('direct_bpm', 101, 0.9);
+      db.saveTrackAudioFeatures('double_bpm', 200, 0.85);
+      db.saveTrackAudioFeatures('half_bpm', 50, 0.85);
+      db.saveTrackAudioFeatures('same_album_bpm', 101, 0.9);
+      db.saveTrackAudioFeatures('far_bpm', 145, 0.8);
+
+      const bpmRecs = db.getAutoplayRecommendations('seed', [], 7, { jitter: 0 });
+      const bpmIds = bpmRecs.map((t) => t.id);
+      expect(bpmIds[0]).toBe('direct_bpm');
+      expect(bpmIds.indexOf('double_bpm')).toBeGreaterThan(-1);
+      expect(bpmIds.indexOf('half_bpm')).toBeGreaterThan(-1);
+      // Same-album track should rank below other-album direct/harmonic matches
+      expect(bpmIds.indexOf('direct_bpm')).toBeLessThan(bpmIds.indexOf('same_album_bpm'));
+      expect(bpmIds.indexOf('double_bpm')).toBeLessThan(bpmIds.indexOf('far_bpm'));
+
+      // When seed has no BPM, metadata fallback prioritizes matching genre/artist/year
+      const metaRecs = db.getAutoplayRecommendations('meta_match', ['seed'], 3, { jitter: 0 });
+      expect(metaRecs[0]?.id).toBe('direct_bpm');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('updates duration only on metadata-locked tracks without unlocking or overwriting tags', () => {
+    const db = makeTempDb();
+    try {
+      db.upsertTracks([
+        sampleTrack({
+          id: 'locked_dur',
+          sourcePath: 'a/aadhavan.flac',
+          title: 'Hasili Fisiliye',
+          album: 'Aadhavan',
+          duration: 48,
+          metadataLocked: true,
+        }),
+      ]);
+      const ok = db.updateTrackDurationOnly('locked_dur', 312.4, 1540);
+      expect(ok).toBe(true);
+      const updated = db.getTrackById('locked_dur');
+      expect(updated?.duration).toBe(312.4);
+      expect(updated?.bitrate).toBe(1540);
+      expect(updated?.title).toBe('Hasili Fisiliye');
+      expect(updated?.album).toBe('Aadhavan');
+      expect(updated?.metadataLocked).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
 });

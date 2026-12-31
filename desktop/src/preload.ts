@@ -162,6 +162,10 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     likedIds: () => ipcRenderer.invoke('bitchord-library:liked-ids'),
     autoplayRecommendations: (seedTrackId: string, excludeIds?: string[], limit?: number) =>
       ipcRenderer.invoke('bitchord-library:autoplay-recommendations', seedTrackId, excludeIds, limit),
+    saveAudioFeatures: (trackId: string, bpm: number | null, bpmConfidence?: number | null) =>
+      ipcRenderer.invoke('bitchord-library:save-audio-features', trackId, bpm, bpmConfidence),
+    getAudioFeatures: (trackId: string) => ipcRenderer.invoke('bitchord-library:get-audio-features', trackId),
+    remeasureDuration: (trackId: string) => ipcRenderer.invoke('bitchord-library:remeasure-duration', trackId),
     rebuildCache: () => ipcRenderer.invoke('bitchord-library:rebuild-cache'),
     cancelScan: () => ipcRenderer.invoke('bitchord-library:cancel-scan'),
     onScanProgress: (callback: (progress: unknown) => void) => {
@@ -217,6 +221,8 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     enrich: (req: unknown) => ipcRenderer.invoke('bitchord-metadata:enrich', req),
     writebackStatus: () => ipcRenderer.invoke('bitchord-metadata:writeback-status'),
     retryWritebacks: () => ipcRenderer.invoke('bitchord-metadata:writeback-retry'),
+    resolveWritebackConflict: (jobId: string, resolution: 'keep-mine' | 'use-remote') =>
+      ipcRenderer.invoke('bitchord-metadata:writeback-resolve-conflict', jobId, resolution),
     onWritebackChange: (callback: (summary: unknown) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, summary: unknown) => callback(summary);
       ipcRenderer.on('bitchord-metadata:writeback-change', handler);

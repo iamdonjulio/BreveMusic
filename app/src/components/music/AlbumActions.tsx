@@ -421,6 +421,7 @@ function AlbumMenuItems({
                 albumTitle,
                 albumArtist: playableTracks[0]?.artists.map((a) => a.name).join(', ') ?? '',
                 trackIds: playableTracks.map((t) => t.videoId),
+                trackNames: playableTracks.map((t) => t.title),
               });
             }}
           >

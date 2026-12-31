@@ -69,6 +69,7 @@ import {
   useSleepTimer,
 } from '@/playback/sleepTimer';
 import { useTrackLog } from '@/playback/trackLog';
+import { queryClient } from '@/lib/queryClient';
 import { artistCredits, artistOpenTarget } from '@/lib/artistCredits';
 import { ArtistChoices } from './ArtistChoices';
 import { describeStream } from '@/shell/NerdStats';
@@ -644,6 +645,24 @@ function TrackMenuItems({
       {desktop?.metadata && (
         <MenuItem icon={<Tag size={16} />} onSelect={() => (onClose(), openEditTags(track))}>
           Edit Tags
+        </MenuItem>
+      )}
+      {desktop?.library?.remeasureDuration && (
+        <MenuItem
+          icon={<InfoIcon size={17} />}
+          onSelect={() => {
+            onClose();
+            void desktop?.library?.remeasureDuration?.(track.videoId).then((updated) => {
+              if (updated) {
+                void queryClient.invalidateQueries({ queryKey: ['music'] });
+                toast(`Updated duration (${Math.floor(updated.duration / 60)}:${String(Math.floor(updated.duration % 60)).padStart(2, '0')})`);
+              } else {
+                toast('Could not re-measure track duration');
+              }
+            });
+          }}
+        >
+          Fix Duration
         </MenuItem>
       )}
 

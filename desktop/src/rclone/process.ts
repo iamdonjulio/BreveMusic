@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { createConnection, createServer } from 'node:net';
 import type { SourceHealth } from '@bitchord/shared/sources';
 import { detectDefaultRclonePath, type RcloneConfig } from './config';
 
@@ -22,6 +22,27 @@ export interface RcloneProcessDeps {
 }
 
 export async function isPortFree(port: number, host = '127.0.0.1'): Promise<boolean> {
+  // First probe whether anything is already accepting connections on this port
+  // (catches Windows services bound to 0.0.0.0 / ::1 where a second bind might not immediately EADDRINUSE).
+  const occupied = await new Promise<boolean>((resolve) => {
+    const socket = createConnection({ port, host });
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolve(false);
+    }, 200);
+    socket.once('connect', () => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(false);
+    });
+  });
+  if (occupied) return false;
+
   return new Promise((resolve) => {
     const server = createServer();
     server.once('error', () => resolve(false));
@@ -176,9 +197,15 @@ export class RcloneProcessManager {
     });
 
     let stderrTail = '';
+    const childEnv = { ...process.env };
+    delete childEnv.RCLONE_USER;
+    delete childEnv.RCLONE_PASS;
+    delete childEnv.RCLONE_HTPASSWD;
+
     const child = this.deps.spawn(binary, args, {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
+      env: childEnv,
     });
     this.child = child;
 
@@ -224,7 +251,7 @@ export class RcloneProcessManager {
           method: 'GET',
           signal: AbortSignal.timeout(800),
         });
-        if (response.status < 500) {
+        if (response.status >= 200 && response.status < 400) {
           const running: RcloneStatus = {
             state: 'running',
             pid: child.pid ?? null,
@@ -234,6 +261,19 @@ export class RcloneProcessManager {
           };
           this.emit(running);
           return running;
+        }
+        if (response.status === 401 || response.status === 403) {
+          earlyExit = `rclone HTTP server on ${baseUrl} returned ${response.status} Unauthorized`;
+          await this.stop();
+          const authErr: RcloneStatus = {
+            state: 'error',
+            pid: null,
+            port: null,
+            baseUrl: null,
+            error: earlyExit,
+          };
+          this.emit(authErr);
+          return authErr;
         }
       } catch {
         // Still starting up; retry until deadline.
@@ -289,7 +329,7 @@ export class RcloneProcessManager {
         method: 'HEAD',
         signal: AbortSignal.timeout(1500),
       });
-      if (response.status < 500) return { ok: true };
+      if (response.status >= 200 && response.status < 400) return { ok: true };
       return { ok: false, message: `rclone HTTP responded with status ${response.status}` };
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : String(error) };

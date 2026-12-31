@@ -74,4 +74,44 @@ describe('RcloneProcessManager', () => {
     expect(killPidMock).toHaveBeenCalledWith(4242);
     expect(manager.getStatus().state).toBe('stopped');
   });
+
+  it('rejects 401 Unauthorized responses during startup and healthCheck and strips auth env vars', async () => {
+    const prevUser = process.env.RCLONE_USER;
+    const prevPass = process.env.RCLONE_PASS;
+    process.env.RCLONE_USER = 'stale';
+    process.env.RCLONE_PASS = 'secret';
+    try {
+      const fakeChild = Object.assign(new EventEmitter(), {
+        pid: 5151,
+        stderr: new EventEmitter(),
+        kill: vi.fn(),
+      });
+      const spawnMock = vi.fn(() => fakeChild as unknown as ChildProcess);
+      const fetchMock = vi.fn(async () => new Response('401 Unauthorized\n', { status: 401 }));
+
+      const manager = new RcloneProcessManager({
+        spawn: spawnMock as unknown as typeof import('node:child_process').spawn,
+        killPid: vi.fn(),
+        fetch: fetchMock as unknown as typeof fetch,
+        findPort: async () => 18081,
+        fileExists: () => true,
+      });
+
+      const status = await manager.start(makeConfig());
+      expect(status.state).toBe('error');
+      expect(status.error).toContain('401 Unauthorized');
+
+      const spawnOpts = (spawnMock.mock.calls[0] as unknown[])[2] as { env?: Record<string, string | undefined> };
+      expect(spawnOpts.env?.RCLONE_USER).toBeUndefined();
+      expect(spawnOpts.env?.RCLONE_PASS).toBeUndefined();
+
+      const health = await manager.healthCheck();
+      expect(health.ok).toBe(false);
+    } finally {
+      if (prevUser === undefined) delete process.env.RCLONE_USER;
+      else process.env.RCLONE_USER = prevUser;
+      if (prevPass === undefined) delete process.env.RCLONE_PASS;
+      else process.env.RCLONE_PASS = prevPass;
+    }
+  });
 });

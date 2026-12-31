@@ -1,6 +1,7 @@
 // Adapted from AutoMix's src/lib/library/db.ts (https://github.com/heydavidf/automix),
 // Copyright (C) 2026 David Finnegan. AGPL-3.0-only: see ./LICENSE and ./NOTICE.md.
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { desktop } from '@/desktop';
 import type { TrackAnalysis } from './analysis/types';
 
 interface AutomixDB extends DBSchema {
@@ -20,9 +21,14 @@ function getDb(): Promise<IDBPDatabase<AutomixDB>> {
 }
 
 export async function getAnalysis(videoId: string): Promise<TrackAnalysis | undefined> {
-  return (await getDb()).get('tracks', videoId);
+  const existing = await (await getDb()).get('tracks', videoId);
+  if (existing?.bpm) {
+    void desktop?.library?.saveAudioFeatures?.(existing.fileKey, existing.bpm, existing.gridConfidence ?? null);
+  }
+  return existing;
 }
 
 export async function putAnalysis(analysis: TrackAnalysis): Promise<void> {
   await (await getDb()).put('tracks', analysis, analysis.fileKey);
+  void desktop?.library?.saveAudioFeatures?.(analysis.fileKey, analysis.bpm ?? null, analysis.gridConfidence ?? null);
 }

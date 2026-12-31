@@ -1,4 +1,5 @@
-﻿import { ArrowLeft, Infinity as InfinityIcon, MoreHorizontal, X } from 'lucide-react';
+﻿import { useQuery } from '@tanstack/react-query';
+import { ArrowLeft, Infinity as InfinityIcon, MoreHorizontal, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Menu, MenuHeader, MenuItem, MenuSeparator } from '@/components/Menu';
 import { desktop, useBitPerfectBypass } from '@/desktop';
@@ -13,6 +14,17 @@ import { useUi } from '@/state/ui';
 const circleButton =
   'grid size-8 flex-none place-items-center rounded-full bg-quinary text-primary transition-colors duration-100 hover:bg-quaternary aria-pressed:text-key';
 const list = 'flex flex-col';
+
+function AutoplaySubtitle({ seedId }: { seedId: string | null }) {
+  const { data } = useQuery({
+    queryKey: ['audio-features', seedId],
+    queryFn: () => (seedId ? (desktop?.library?.getAudioFeatures?.(seedId) ?? null) : null),
+    enabled: Boolean(seedId && desktop?.library?.getAudioFeatures),
+    staleTime: 60_000,
+  });
+  const text = data?.bpm && data.bpm > 0 ? 'Similar BPM from your library' : 'Similar music from your library';
+  return <p className="mx-2.5 mb-2 type-callout text-secondary">{text}</p>;
+}
 
 /** A row: 55px, [art] 40px [title] 1fr [right] 40px, gap 12px, radius 6px; a key-colour line where a drag would drop. */
 function Row({
@@ -427,7 +439,7 @@ export function UpNext({ sidePanel = false }: { sidePanel?: boolean }) {
               <h4 className="mx-2.5 mt-[18px] mb-0.5 flex items-center gap-1.5 type-callout-emphasized">
                 <InfinityIcon size={14} strokeWidth={2.4} /> AutoPlay
               </h4>
-              <p className="mx-2.5 mb-2 type-callout text-secondary">Similar music, from YouTube MusicΓÇÖs radio.</p>
+              <AutoplaySubtitle seedId={queue[index]?.track.videoId ?? null} />
               <ol className={list}>{rows(afterAutoplay)}</ol>
             </>
           )}

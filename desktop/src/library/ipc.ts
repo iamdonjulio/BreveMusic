@@ -626,6 +626,31 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     return fromPage(event) ? writebackManager.retryFailed() : 0;
   });
 
+  ipcMain.handle(
+    'bitchord-metadata:writeback-resolve-conflict',
+    async (event, jobId: unknown, resolution: unknown) => {
+      if (
+        !fromPage(event) ||
+        typeof jobId !== 'string' ||
+        (resolution !== 'keep-mine' && resolution !== 'use-remote')
+      ) {
+        return false;
+      }
+      const res = db.resolveWritebackConflict(jobId, resolution);
+      if (!res) return false;
+      if (resolution === 'keep-mine') {
+        writebackManager.kick();
+      } else {
+        void registry.scanSource(res.source, sendScanProgress, { force: false }).catch(() => {});
+      }
+      const win = getMainWindow();
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('bitchord-metadata:writeback-change', writebackManager.getSummary());
+      }
+      return true;
+    },
+  );
+
   ipcMain.handle('bitchord-metadata:enrich', (event, req: unknown) => {
     if (!fromPage(event) || !req || typeof req !== 'object') {
       throw new Error('Invalid enrich request');
@@ -751,6 +776,65 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
       return db.getAutoplayRecommendations(seedTrackId, excludes, n).map((t) => registry.resolveTrack(t));
     },
   );
+
+  ipcMain.handle(
+    'bitchord-library:save-audio-features',
+    (event, trackId: unknown, bpm: unknown, bpmConfidence?: unknown) => {
+      if (!fromPage(event) || typeof trackId !== 'string' || !trackId) return false;
+      const b = typeof bpm === 'number' && Number.isFinite(bpm) ? bpm : null;
+      const c = typeof bpmConfidence === 'number' && Number.isFinite(bpmConfidence) ? bpmConfidence : null;
+      db.saveTrackAudioFeatures(trackId, b, c);
+      return true;
+    },
+  );
+
+  ipcMain.handle('bitchord-library:get-audio-features', (event, trackId: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string' || !trackId) return null;
+    return db.getTrackAudioFeatures(trackId);
+  });
+
+  ipcMain.handle('bitchord-library:remeasure-duration', async (event, trackId: unknown) => {
+    if (!fromPage(event) || typeof trackId !== 'string' || !trackId) return null;
+    const track = db.getTrackById(trackId);
+    if (!track) return null;
+    const localFile = track.source === 'local' ? track.sourcePath : db.getCompletedDownloadPath(trackId);
+    if (localFile && existsSync(localFile)) {
+      const { parseFile } = await import('music-metadata');
+      const { statSync } = await import('node:fs');
+      const { extname } = await import('node:path');
+      const { formatNameForExt, resolveTrackDurationSeconds } = await import('./metadata');
+      const st = statSync(localFile);
+      const meta = await parseFile(localFile, { duration: true, skipCovers: true });
+      const fmt = formatNameForExt(extname(localFile), meta.format.container, meta.format.codec);
+      const dur = resolveTrackDurationSeconds(meta.format, fmt, st.size, st.size);
+      const br = dur > 0 ? Math.round((st.size * 8) / dur / 1000) : track.bitrate;
+      db.updateTrackDurationOnly(trackId, dur, br);
+      return db.getTrackById(trackId);
+    }
+    if (isRcloneSourceId(track.source)) {
+      const live = await resolveLiveRcloneStreamUrl(track);
+      if (!live.url) return null;
+      const { parseAudioTrackWithRange } = await import('../rclone/indexer');
+      const parsed = await parseAudioTrackWithRange(
+        {
+          relativePath: track.sourcePath,
+          encodedPath: encodeRelativePath(track.sourcePath),
+          streamUrl: live.url,
+          size: track.size ?? undefined,
+        },
+        db,
+        fetch,
+        undefined,
+        undefined,
+        undefined,
+        track.source,
+        track.id,
+      );
+      db.updateTrackDurationOnly(trackId, parsed.duration, parsed.bitrate);
+      return db.getTrackById(trackId);
+    }
+    return null;
+  });
 
   ipcMain.handle('bitchord-library:rebuild-cache', async (event) => {
     if (!fromPage(event)) return null;

@@ -231,20 +231,25 @@ export class WritebackManager {
     const tempFile = join(this.deps.tempRoot, `${jobId}${ext}`);
 
     try {
-      // 1. Conflict check against remote mod_time / size
-      const remoteStat = await this.deps.statRemoteFn(binary, effective.configPath, remoteFile, this.deps.spawnFn);
-      if (remoteStat) {
-        const sizeMismatch = track.remoteSize != null && remoteStat.size > 0 && remoteStat.size !== track.remoteSize;
-        const modMismatch =
-          track.remoteModTime != null &&
-          remoteStat.modTimeMs != null &&
-          Math.abs(remoteStat.modTimeMs - track.remoteModTime) > 2000;
-        if (sizeMismatch || modMismatch) {
-          const conflictMsg = 'Remote file changed externally since last scan';
-          this.db.updateWritebackJob(jobId, { status: 'conflict', lastError: conflictMsg });
-          this.db.setTagSyncStatus(trackId, 'failed');
-          logWarn('WritebackQueue', `Conflict detected for ${remotePath}: ${conflictMsg}`);
-          return;
+      const forceOverwrite = Boolean((edits as EditableTrackTags & { __forceOverwrite?: boolean }).__forceOverwrite);
+      // 1. Conflict check against remote mod_time / size (skipped when user explicitly chose Keep Mine)
+      if (!forceOverwrite) {
+        const remoteStat = await this.deps.statRemoteFn(binary, effective.configPath, remoteFile, this.deps.spawnFn);
+        if (remoteStat) {
+          const sizeMismatch = track.remoteSize != null && remoteStat.size > 0 && remoteStat.size !== track.remoteSize;
+          const modMismatch =
+            track.remoteModTime != null &&
+            remoteStat.modTimeMs != null &&
+            Math.abs(remoteStat.modTimeMs - track.remoteModTime) > 2000;
+          if (sizeMismatch || modMismatch) {
+            const localTime = track.remoteModTime ? new Date(track.remoteModTime).toLocaleString() : 'unknown';
+            const remoteTime = remoteStat.modTimeMs ? new Date(remoteStat.modTimeMs).toLocaleString() : 'unknown';
+            const conflictMsg = `Local (${track.remoteSize ?? '?'} B, ${localTime}) vs Remote (${remoteStat.size} B, ${remoteTime})`;
+            this.db.updateWritebackJob(jobId, { status: 'conflict', lastError: conflictMsg });
+            this.db.setTagSyncStatus(trackId, 'failed');
+            logWarn('WritebackQueue', `Conflict detected for ${remotePath}: ${conflictMsg}`);
+            return;
+          }
         }
       }
 

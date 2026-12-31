@@ -952,21 +952,54 @@ export default function SourcesSettingsPage() {
                       'Your edits appear right away and upload to your cloud files in the background.'}
                   </div>
                 </div>
-                {writeback.failed + writeback.conflict > 0 && (
-                  <button
-                    type="button"
-                    className={settingsUi.secondaryButton}
-                    onClick={async () => {
-                      const n = await desktop?.metadata?.retryWritebacks?.();
-                      if (n) toast(`Retrying ${n} upload${n === 1 ? '' : 's'}`);
-                    }}
-                  >
-                    <span className="inline-flex items-center gap-1.5">
-                      <RotateCcw size={14} />
-                      Retry
-                    </span>
-                  </button>
-                )}
+                {(() => {
+                  const conflictJob = writeback.jobs.find((j) => j.status === 'conflict');
+                  if (conflictJob) {
+                    return (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          className={settingsUi.secondaryButton}
+                          onClick={async () => {
+                            await desktop?.metadata?.resolveWritebackConflict?.(conflictJob.id, 'keep-mine');
+                            toast('Uploading your version to cloud…');
+                          }}
+                        >
+                          Keep Mine (Overwrite Remote)
+                        </button>
+                        <button
+                          type="button"
+                          className={settingsUi.secondaryButton}
+                          onClick={async () => {
+                            await desktop?.metadata?.resolveWritebackConflict?.(conflictJob.id, 'use-remote');
+                            await queryClient.invalidateQueries({ queryKey: ['music'] });
+                            toast('Re-reading cloud file…');
+                          }}
+                        >
+                          Use Remote (Re-read File)
+                        </button>
+                      </div>
+                    );
+                  }
+                  if (writeback.failed > 0) {
+                    return (
+                      <button
+                        type="button"
+                        className={settingsUi.secondaryButton}
+                        onClick={async () => {
+                          const n = await desktop?.metadata?.retryWritebacks?.();
+                          if (n) toast(`Retrying ${n} upload${n === 1 ? '' : 's'}`);
+                        }}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <RotateCcw size={14} />
+                          Retry
+                        </span>
+                      </button>
+                    );
+                  }
+                  return null;
+                })()}
               </div>
             </section>
           </>

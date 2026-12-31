@@ -314,6 +314,9 @@ interface DesktopApi {
     setLiked?(trackId: string, liked: boolean): Promise<boolean>;
     likedIds?(): Promise<string[]>;
     autoplayRecommendations?(seedTrackId: string, excludeIds?: string[], limit?: number): Promise<SourceTrack[]>;
+    saveAudioFeatures?(trackId: string, bpm: number | null, bpmConfidence?: number | null): Promise<boolean>;
+    getAudioFeatures?(trackId: string): Promise<{ trackId: string; bpm: number | null; bpmConfidence: number | null; analyzedAt: number | null } | null>;
+    remeasureDuration?(trackId: string): Promise<SourceTrack | null>;
     rebuildCache?(): Promise<{ preservedLocked: number; clearedUnlocked: number; results: ScanResult[]; cancelled?: boolean } | null>;
     cancelScan?(): Promise<boolean>;
     onScanProgress(callback: (progress: ScanProgress) => void): () => void;
@@ -341,6 +344,7 @@ interface DesktopApi {
     enrich?(req: EnrichTagsRequest): Promise<EnrichTagsResult>;
     writebackStatus?(): Promise<WritebackQueueSummary>;
     retryWritebacks?(): Promise<number>;
+    resolveWritebackConflict?(jobId: string, resolution: 'keep-mine' | 'use-remote'): Promise<boolean>;
     onWritebackChange?(callback: (summary: WritebackQueueSummary) => void): () => void;
   };
   /** Rotating diagnostic log (desktop/src/logging/logger.ts). */
