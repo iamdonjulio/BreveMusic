@@ -82,10 +82,18 @@ pnpm --filter @bitchord/desktop dist
 
 - **Phase 2: Jellyfin `SourceProvider`** — direct lossless streaming and library sync alongside local folders and Google Drive using the same unified SQLite catalog and UI.
 
-## <a id="inspiration"></a>Inspiration & Credits
+## <a id="inspiration"></a>Credits & Acknowledgements
 
-- Started as a fork of [**BitChord**](https://github.com/TeamBitChord/BitChord-PC), keeping its Apple Music-inspired desktop interface, Windows bit-perfect WASAPI audio pipeline, and lyrics experience while stripping away cloud-streaming dependencies.
-- Inspired by [**Symfonium**](https://symfonium.app/) for seamless cloud-to-local lossless playback — adapted into a clean, local-first desktop player powered by direct Drive streaming, local folders, and SQLite.
+### Inspiration & Referenced Projects
+- [**BitChord**](https://github.com/TeamBitChord/BitChord-PC) — Breve Music started as a fork of BitChord, retaining its Apple Music-inspired desktop UI shell, Windows bit-perfect WASAPI audio pipeline, and lyrics experience while stripping away cloud-streaming dependencies.
+- [**Symfonium**](https://symfonium.app/) — inspired the header-only byte-range probing and seamless cloud-to-local lossless playback workflow.
+- [**Mornye**](https://github.com/mornyeapp/Mornye) — inspired metadata-enrichment and library-sync patterns.
+
+### Key Open-Source Packages
+- **Desktop & Storage:** [Electron](https://www.electronjs.org/), Node.js built-in `node:sqlite`, [electron-builder](https://www.electron.build/)
+- **Metadata & Tagging:** [`music-metadata`](https://github.com/Borewit/music-metadata), [`node-taglib-sharp`](https://github.com/benrr101/node-taglib-sharp)
+- **Playback, DSP & Lyrics:** [`@uimaxbai/am-lyrics`](https://www.npmjs.com/package/@uimaxbai/am-lyrics), [`essentia.js`](https://mtg.github.io/essentia.js/), [`signalsmith-stretch`](https://www.npmjs.com/package/signalsmith-stretch), [`onnxruntime-web`](https://onnxruntime.ai/)
+- **UI & State:** [React](https://react.dev/), [React Router](https://reactrouter.com/), [Zustand](https://zustand-demo.pmnd.rs/), [TanStack Query](https://tanstack.com/query) & [TanStack Virtual](https://tanstack.com/virtual), [Tailwind CSS](https://tailwindcss.com/), [Lucide Icons](https://lucide.dev/)
 
 ---
 

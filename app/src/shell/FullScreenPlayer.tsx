@@ -15,6 +15,7 @@ import {
 } from '@/components/icons/Transport';
 import { ExplicitBadge } from '@/components/music/ExplicitBadge';
 import { PillLoader } from '@/components/PillLoader';
+import { ScrollingText } from '@/components/ScrollingText';
 import { FavoriteButton } from '@/components/music/FavoriteButton';
 import { TrackMenu } from '@/components/music/TrackMenu';
 import { albumHref } from '@/components/music/links';
@@ -775,7 +776,6 @@ export function FullScreenPlayer() {
   const { videoId, title, artist } = nowPlaying;
   const album = track?.album ?? null;
   const artistText = artist?.trim() || '';
-  const albumText = album?.name?.trim() || '';
   // When a video plays, clicking Lyrics keeps the video full-screen (theater mode)
   // and slides a floating frosted-glass Lyrics panel over the right side. Songs keep the two-column layout.
   const videoLyricsOpen = video && showLyrics;
@@ -973,27 +973,11 @@ export function FullScreenPlayer() {
                 </PageLink>
                 {track?.explicit && <ExplicitBadge size={14} />}
               </div>
-              <div className="flex min-w-0 items-center gap-1.5 type-title-3 text-secondary">
-                {artistText && (
-                  <span className="min-w-0 truncate" title={artistText}>
-                    <Credits videoId={videoId} line={artist} artists={track?.artists ?? []} className={pageLink} />
-                  </span>
-                )}
-                {artistText && albumText && (
-                  <span aria-hidden="true" className="shrink-0 text-[1.2em] font-semibold leading-none">
-                    ·
-                  </span>
-                )}
-                {albumText && (
-                  <PageLink
-                    className={`min-w-[3rem] max-w-[45%] flex-1 truncate ${pageLink}`}
-                    href={albumHref(album?.id ?? null)}
-                    resolve={() => albumPageFor(videoId, album, [title, artist].filter(Boolean).join(' '))}
-                  >
-                    {albumText}
-                  </PageLink>
-                )}
-              </div>
+              {artistText && (
+                <ScrollingText className="type-title-3 text-secondary" text={artistText}>
+                  <Credits videoId={videoId} line={artist} artists={track?.artists ?? []} className={`inline ${pageLink}`} />
+                </ScrollingText>
+              )}
               <NerdStats />
             </div>
             <FavoriteButton

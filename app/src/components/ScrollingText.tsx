@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react';
 
 interface ScrollingTextProps {
   children: ReactNode;
@@ -8,12 +8,14 @@ interface ScrollingTextProps {
 
 /**
  * Single-line text label that truncates with ellipsis at rest, exposes a native
- * `title` tooltip, and on hover (~300ms delay) smoothly scrolls horizontally if
+ * `title` tooltip, shows a subtle right-edge fade mask when overflowing, and on
+ * hover or focus-within (~500ms delay) smoothly scrolls horizontally if
  * `scrollWidth > clientWidth` (respecting `prefers-reduced-motion`).
  */
 export function ScrollingText({ children, text, className = '' }: ScrollingTextProps) {
   const outerRef = useRef<HTMLSpanElement>(null);
   const innerRef = useRef<HTMLSpanElement>(null);
+  const [overflowing, setOverflowing] = useState(false);
   const [scrolling, setScrolling] = useState(false);
   const [offsetPx, setOffsetPx] = useState(0);
   const [durationSec, setDurationSec] = useState(2);
@@ -33,9 +35,23 @@ export function ScrollingText({ children, text, className = '' }: ScrollingTextP
 
   useEffect(() => clearTimers, []);
 
+  useEffect(() => {
+    const outer = outerRef.current;
+    const inner = innerRef.current;
+    if (!outer || !inner) return;
+    const measure = () => {
+      setOverflowing(inner.scrollWidth > outer.clientWidth + 2);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(outer);
+    return () => observer.disconnect();
+  }, [text, children]);
+
   const tooltip = text ?? (typeof children === 'string' ? children : undefined);
 
-  const onMouseEnter = () => {
+  const startScroll = () => {
     clearTimers();
     if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       return;
@@ -44,7 +60,11 @@ export function ScrollingText({ children, text, className = '' }: ScrollingTextP
     const inner = innerRef.current;
     if (!outer || !inner) return;
     const overflow = inner.scrollWidth - outer.clientWidth;
-    if (overflow <= 2) return;
+    if (overflow <= 2) {
+      setOverflowing(false);
+      return;
+    }
+    setOverflowing(true);
 
     const secs = Math.min(6, Math.max(1.2, overflow / 40));
     delayTimer.current = setTimeout(() => {
@@ -55,21 +75,36 @@ export function ScrollingText({ children, text, className = '' }: ScrollingTextP
         setScrolling(false);
         setOffsetPx(0);
       }, secs * 1000 + 850);
-    }, 300);
+    }, 500);
   };
 
-  const onMouseLeave = () => {
+  const stopScroll = () => {
     clearTimers();
     setScrolling(false);
     setOffsetPx(0);
   };
 
+  const onBlur = (e: FocusEvent<HTMLSpanElement>) => {
+    if (e.relatedTarget && e.currentTarget.contains(e.relatedTarget)) return;
+    stopScroll();
+  };
+
+  const maskStyle = overflowing
+    ? {
+        maskImage: 'linear-gradient(to right, black calc(100% - 20px), transparent)',
+        WebkitMaskImage: 'linear-gradient(to right, black calc(100% - 20px), transparent)',
+      }
+    : undefined;
+
   return (
     <span
       ref={outerRef}
       title={tooltip}
-      onMouseEnter={onMouseEnter}
-      onMouseLeave={onMouseLeave}
+      onMouseEnter={startScroll}
+      onMouseLeave={stopScroll}
+      onFocus={startScroll}
+      onBlur={onBlur}
+      style={maskStyle}
       className={`block w-full min-w-0 overflow-hidden whitespace-nowrap ${className}`}
     >
       <span
