@@ -62,6 +62,9 @@ export async function handleGdriveSourceRequest(
 
   const mediaUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
   const rangeHeader = request.headers.get('range');
+  console.log(
+    `[${new Date().toISOString()}] [gdrive-protocol] ${request.method} ${trackId} range=${rangeHeader ?? 'none'}`,
+  );
 
   const doFetch = async (forceRefresh: boolean) => {
     const token = await getGoogleDriveAccessToken(db, forceRefresh, fetchFn);
@@ -87,7 +90,24 @@ export async function handleGdriveSourceRequest(
       return new Response('Aborted', { status: 499 });
     }
     logWarn('gdrive-protocol', `Stream failed for ${trackId}: ${err instanceof Error ? err.message : String(err)}`);
+    console.warn(`[${new Date().toISOString()}] [gdrive-protocol] fetch error for ${trackId}:`, err);
     return new Response('Google Drive stream unavailable', { status: 502 });
+  }
+
+  console.log(
+    `[${new Date().toISOString()}] [gdrive-protocol] upstream status=${upstream.status} cl=${upstream.headers.get('content-length') ?? 'none'} cr=${upstream.headers.get('content-range') ?? 'none'}`,
+  );
+
+  if (!upstream.ok) {
+    const errText = await upstream.text().catch(() => '');
+    const msg = `Upstream HTTP ${upstream.status} for ${trackId} (${track.sourcePath}): ${errText.slice(0, 300)}`;
+    logWarn('gdrive-protocol', msg);
+    console.warn(`[${new Date().toISOString()}] [gdrive-protocol] ${msg}`);
+    return new Response(errText || upstream.statusText, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers: { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' },
+    });
   }
 
   const outHeaders = new Headers();
@@ -100,7 +120,7 @@ export async function handleGdriveSourceRequest(
   const cr = upstream.headers.get('content-range');
   if (cr) outHeaders.set('Content-Range', cr);
 
-  return new Response(upstream.body, {
+  return new Response(request.method === 'HEAD' ? null : upstream.body, {
     status: upstream.status,
     statusText: upstream.statusText,
     headers: outHeaders,

@@ -307,7 +307,7 @@ export class YouTubeEngine {
       clearExclusiveFallbackReason();
 
       let resolveTimedOut = false;
-      const [local, resolved, wantExclusive] = await Promise.all([
+      const [local, resolved, wantExclusive, fetchedLibraryTrack] = await Promise.all([
         withTimeout(resolveLocalDownload(videoId).catch(() => null), 800, null),
         withTimeout(
           desktop?.library?.resolveStream?.(videoId).catch(() => null) ?? Promise.resolve(null),
@@ -320,16 +320,15 @@ export class YouTubeEngine {
         options.allowExclusive !== false
           ? withTimeout(isExclusiveAudioRequested().catch(() => false), 600, false)
           : Promise.resolve(false),
+        withTimeout(desktop?.library?.track?.(videoId).catch(() => null) ?? Promise.resolve(null), 800, null),
       ]);
       assertCurrent();
 
       let playableUrl = local?.url?.trim() || resolved?.url?.trim() || '';
-      let libraryTrack = null;
+      const libraryTrack = fetchedLibraryTrack;
       // Never fall back to a stale persisted streamUrl when desktop.library.resolveStream
       // is available and reported no live/reachable stream.
       if (!playableUrl && !resolveTimedOut && !desktop?.library?.resolveStream) {
-        libraryTrack = await desktop?.library?.track(videoId).catch(() => null);
-        assertCurrent();
         playableUrl = libraryTrack?.streamUrl?.trim() || '';
       }
       const isLocalPlayback = Boolean(local || resolved?.isLocal);
@@ -446,11 +445,17 @@ export class YouTubeEngine {
           }
           const mediaErr = this.audio.error;
           const errMsg = playErr instanceof Error ? playErr.message : String(playErr);
+          const fmt = libraryTrack?.format?.toUpperCase() ?? '';
           void desktop?.logs?.write?.(
             'ERROR',
             'playback',
             `track=${videoId} format=${libraryTrack?.format ?? 'unknown'} url=${playableUrl} mediaError=${mediaErr?.code ?? 'none'}:${mediaErr?.message ?? ''} err=${errMsg}`,
           );
+          if ((fmt === 'AIFF' || fmt === 'ALAC') && (mediaErr?.code === 4 || /supported source/i.test(errMsg))) {
+            throw new Error(
+              `${fmt} playback is not supported when streaming in Chromium. Download the track for local playback or use FLAC/WAV.`,
+            );
+          }
           throw playErr;
         }
       }

@@ -1201,7 +1201,13 @@ export const usePlayer = create<PlayerState>()((set, get) => ({
         // In a party, a resume waits for the instant the server schedules for everyone.
         if (!partyHooks?.shouldDeferPlay()) {
           audio.muted = false;
-          void audio.play().catch((e: unknown) => trackLog.w(`play() refused: ${String(e)}`));
+          void audio.play().catch((e: unknown) => {
+            const msg = e instanceof Error ? e.message : String(e);
+            trackLog.w(`play() refused: ${msg}`);
+            if (!(e instanceof Error && e.name === 'AbortError')) {
+              usePlayer.setState({ status: 'error', error: msg });
+            }
+          });
         }
       }
     } else {

@@ -23,7 +23,7 @@ import { useScrubber } from './useScrubber';
 import { VersionLoadingSheen, useVersionSwitching } from './VersionSheen';
 
 // The title and each artist: plain until hovered, then underlined on their own.
-export const pageLink = 'cursor-pointer text-start hover:underline focus-visible:underline aria-busy:cursor-progress';
+export const pageLink = 'inline cursor-pointer text-start hover:underline focus-visible:underline aria-busy:cursor-progress';
 
 function BpmBadge({ videoId }: { videoId: string }) {
   const { data } = useQuery({

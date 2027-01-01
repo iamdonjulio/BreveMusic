@@ -238,7 +238,12 @@ export function registerLocalSourceProtocol(): void {
 
 export function registerGdriveSourceProtocol(): void {
   const db = getLibraryDb();
-  protocol.handle(GDRIVE_SRC_SCHEME, (request) => handleGdriveSourceRequest(request, db));
+  const electronFetch: typeof fetch = (input, init) =>
+    net.fetch(
+      typeof input === 'string' || input instanceof Request ? input : input.href,
+      init as Parameters<typeof net.fetch>[1],
+    );
+  protocol.handle(GDRIVE_SRC_SCHEME, (request) => handleGdriveSourceRequest(request, db, electronFetch));
 }
 
 function buildRcloneEntry(db: LibraryDatabase, registry: SourceRegistry, src: RcloneSourceConfig) {
@@ -613,7 +618,9 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
       if (!track.artworkPath) {
         void ensureGdriveTrackArtwork(trackId, db).catch(() => {});
       }
-      console.log(`[${new Date().toISOString()}] [stream] start track=${trackId} mode=gdrive ms=${Date.now() - t0}`);
+      console.log(
+        `[${new Date().toISOString()}] [stream] start track=${trackId} mode=gdrive format=${track.format ?? 'unknown'} path=${track.sourcePath} ms=${Date.now() - t0}`,
+      );
       return { url: gdriveStreamUrl(trackId), isLocal: false, localPath: null };
     }
     const live = await resolveLiveRcloneStreamUrl(track);

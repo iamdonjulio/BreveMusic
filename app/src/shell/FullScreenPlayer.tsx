@@ -964,19 +964,27 @@ export function FullScreenPlayer() {
             {/* As the mini player's: the title opens the album, each credited name its artist. */}
             <div className="flex min-w-0 flex-1 flex-col gap-0.5 overflow-hidden">
               <div className="flex min-w-0 items-center">
-                <PageLink
-                  className={`min-w-0 max-w-full self-start truncate type-[600_17px/22px] ${pageLink}`}
-                  href={albumHref(album?.id ?? null)}
-                  resolve={() => albumPageFor(videoId, album, [title, artist].filter(Boolean).join(' '))}
-                >
-                  {title}
-                </PageLink>
+                <div className="min-w-0 flex-1 overflow-hidden">
+                  <ScrollingText className="type-[600_17px/22px]" text={title}>
+                    <PageLink
+                      className={pageLink}
+                      href={albumHref(album?.id ?? null)}
+                      resolve={() => albumPageFor(videoId, album, [title, artist].filter(Boolean).join(' '))}
+                    >
+                      {title}
+                    </PageLink>
+                  </ScrollingText>
+                </div>
                 {track?.explicit && <ExplicitBadge size={14} />}
               </div>
               {artistText && (
-                <ScrollingText className="type-title-3 text-secondary" text={artistText}>
-                  <Credits videoId={videoId} line={artist} artists={track?.artists ?? []} className={`inline ${pageLink}`} />
-                </ScrollingText>
+                <div className="flex min-w-0 items-center">
+                  <div className="min-w-0 flex-1 overflow-hidden">
+                    <ScrollingText className="type-title-3 text-secondary" text={artistText}>
+                      <Credits videoId={videoId} line={artist} artists={track?.artists ?? []} className={pageLink} />
+                    </ScrollingText>
+                  </div>
+                </div>
               )}
               <NerdStats />
             </div>
