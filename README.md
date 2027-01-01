@@ -93,7 +93,6 @@ pnpm --filter @bitchord/desktop dist
 - **Desktop & Storage:** [Electron](https://www.electronjs.org/), Node.js built-in `node:sqlite`, [electron-builder](https://www.electron.build/)
 - **Metadata & Tagging:** [`music-metadata`](https://github.com/Borewit/music-metadata), [`node-taglib-sharp`](https://github.com/benrr101/node-taglib-sharp)
 - **Playback, DSP & Lyrics:** [`@uimaxbai/am-lyrics`](https://www.npmjs.com/package/@uimaxbai/am-lyrics), [`essentia.js`](https://mtg.github.io/essentia.js/), [`signalsmith-stretch`](https://www.npmjs.com/package/signalsmith-stretch), [`onnxruntime-web`](https://onnxruntime.ai/)
-- **UI & State:** [React](https://react.dev/), [React Router](https://reactrouter.com/), [Zustand](https://zustand-demo.pmnd.rs/), [TanStack Query](https://tanstack.com/query) & [TanStack Virtual](https://tanstack.com/virtual), [Tailwind CSS](https://tailwindcss.com/), [Lucide Icons](https://lucide.dev/)
 
 ---
 
