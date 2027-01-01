@@ -31,7 +31,7 @@ Your Google OAuth credentials and refresh token are stored encrypted locally on 
 
 ## Picking Folders & Scanning
 
-- Click **Choose music folders** to browse your Drive. You can select **any parent folder** (for example, `Mujik`) — Breve Music recursively scans all subfolders inside it for supported audio files.
+- Click **Choose music folders** to browse your Drive. You can select **any parent folder** — Breve Music recursively scans all subfolders inside it for supported audio files.
 - Click **Scan now** (or **Refresh library**) to index durations and tags incrementally.
 - **Album artwork** loads lazily on demand when tracks are displayed or played, and is cached locally on disk so initial Drive scans stay fast.
 
