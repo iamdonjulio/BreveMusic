@@ -630,16 +630,16 @@ export default function SourcesSettingsPage() {
                 </label>
 
                 <label className="flex flex-col gap-1">
-                  <span className="type-caption-1 text-secondary">Client Secret (optional)</span>
+                  <span className="type-caption-1 text-secondary">Client Secret *</span>
                   <input
                     type="password"
                     className={settingsUi.inputWide}
-                    placeholder={gdriveHasSecret ? '•••••••••••••••• (saved)' : 'Optional'}
+                    placeholder={gdriveHasSecret ? '•••••••••••••••• (saved)' : 'GOCSPX-…'}
                     value={gdriveClientSecret}
                     onChange={(e) => setGdriveClientSecret(e.currentTarget.value)}
                   />
                   <span className="type-caption text-white/55">
-                    Only needed if Google gave you one when creating your Client ID. Stored securely on your computer only.
+                    Required for Desktop app OAuth clients. Stored securely on your computer only.
                   </span>
                 </label>
                 {gdriveConnected && (
