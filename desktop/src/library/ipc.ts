@@ -4,6 +4,8 @@ import { writeFile } from 'node:fs/promises';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  ENABLE_CLOUD_WRITEBACK,
+  ENABLE_RCLONE_UI,
   isRcloneSourceId,
   isValidSourceId,
   type SaveAlbumTagsRequest,
@@ -13,6 +15,15 @@ import {
 } from '@bitchord/shared/sources';
 import { DEV } from '../appPaths';
 import { CloudDownloadManager } from '../downloads/manager';
+import {
+  disconnectGoogleDrive,
+  getGdriveAuthStatus,
+  saveGdriveClientCredentials,
+  startGoogleDriveAuth,
+} from '../gdrive/auth';
+import { ensureGdriveTrackArtwork, gdriveAlbumLazyArtworkUrl } from '../gdrive/artwork';
+import { listDriveSubfolders, loadGdriveFolders, saveGdriveFolders } from '../gdrive/indexer';
+import { GDRIVE_SRC_SCHEME, gdriveStreamUrl, handleGdriveSourceRequest } from '../gdrive/protocol';
 import { addLocalFolder, loadLocalConfig, removeLocalFolder, saveLocalConfig } from '../local/config';
 import { LOCAL_SRC_SCHEME, localStreamUrl } from '../local/indexer';
 import { handleLocalSourceRequest } from '../local/protocol';
@@ -49,14 +60,14 @@ export function getLibraryDb(): LibraryDatabase {
     const userData = app.getPath('userData');
     const dbFile = DEV ? 'library-dev.sqlite' : 'library.sqlite';
     const artworkDir = join(userData, DEV ? 'artwork-cache-dev' : 'artwork-cache');
-    dbInstance = new LibraryDatabase(join(userData, dbFile), artworkDir);
+    dbInstance = new LibraryDatabase(join(userData, dbFile), artworkDir, { hideRclone: !ENABLE_RCLONE_UI });
   }
   return dbInstance;
 }
 
 export function getSourceRegistry(): SourceRegistry {
   if (!registryInstance) {
-    registryInstance = new SourceRegistry(getLibraryDb());
+    registryInstance = new SourceRegistry(getLibraryDb(), undefined, { enableRclone: ENABLE_RCLONE_UI });
   }
   return registryInstance;
 }
@@ -148,42 +159,72 @@ export async function closeLibraryDb(): Promise<void> {
   downloadManagerInstance = null;
 }
 
+async function serveCachedArtworkFile(file: string, wParam: number, root: string): Promise<Response> {
+  if (!file || file.includes('/') || file.includes('\\')) return new Response('Not found', { status: 404 });
+  const target = normalize(join(root, file));
+  if (!target.startsWith(root + sep) || !existsSync(target)) {
+    return new Response('Not found', { status: 404 });
+  }
+  if (Number.isFinite(wParam) && wParam >= 60 && wParam <= 1024) {
+    const thumbName = `thumb_${wParam}_${file.replace(/\.[^.]+$/, '')}.jpg`;
+    const thumbPath = normalize(join(root, thumbName));
+    if (thumbPath.startsWith(root + sep) && existsSync(thumbPath)) {
+      return net.fetch(pathToFileURL(thumbPath).href);
+    }
+    try {
+      const img = nativeImage.createFromPath(target);
+      const size = img.getSize();
+      if (!img.isEmpty() && (size.width > wParam || size.height > wParam)) {
+        const resized = img.resize({ width: wParam, quality: 'good' });
+        const jpg = resized.toJPEG(85);
+        await writeFile(thumbPath, jpg).catch(() => {});
+        return new Response(new Uint8Array(jpg), {
+          status: 200,
+          headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=31536000' },
+        });
+      }
+    } catch {
+      // Fall back to original file
+    }
+  }
+  return net.fetch(pathToFileURL(target).href);
+}
+
 export function registerArtworkProtocol(): void {
   const db = getLibraryDb();
   const root = normalize(db.artworkDir);
   protocol.handle(ARTWORK_SCHEME, async (request) => {
     try {
       const parsed = new URL(request.url);
-      const file = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
-      if (!file || file.includes('/') || file.includes('\\')) return new Response('Not found', { status: 404 });
-      const target = normalize(join(root, file));
-      if (!target.startsWith(root + sep) || !existsSync(target)) {
-        return new Response('Not found', { status: 404 });
-      }
       const wParam = Number.parseInt(parsed.searchParams.get('w') ?? '', 10);
-      if (Number.isFinite(wParam) && wParam >= 60 && wParam <= 1024) {
-        const thumbName = `thumb_${wParam}_${file.replace(/\.[^.]+$/, '')}.jpg`;
-        const thumbPath = normalize(join(root, thumbName));
-        if (thumbPath.startsWith(root + sep) && existsSync(thumbPath)) {
-          return net.fetch(pathToFileURL(thumbPath).href);
+
+      if (parsed.hostname === 'gdrive') {
+        const trackId = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+        const artUrl = await ensureGdriveTrackArtwork(trackId, db);
+        if (!artUrl || !artUrl.startsWith(`${ARTWORK_SCHEME}://art/`)) {
+          return new Response('Not found', { status: 404 });
         }
-        try {
-          const img = nativeImage.createFromPath(target);
-          const size = img.getSize();
-          if (!img.isEmpty() && (size.width > wParam || size.height > wParam)) {
-            const resized = img.resize({ width: wParam, quality: 'good' });
-            const jpg = resized.toJPEG(85);
-            await writeFile(thumbPath, jpg).catch(() => {});
-            return new Response(new Uint8Array(jpg), {
-              status: 200,
-              headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=31536000' },
-            });
-          }
-        } catch {
-          // Fall back to original file
-        }
+        const file = decodeURIComponent(artUrl.slice(`${ARTWORK_SCHEME}://art/`.length));
+        return serveCachedArtworkFile(file, wParam, root);
       }
-      return net.fetch(pathToFileURL(target).href);
+
+      if (parsed.hostname === 'gdrive-album') {
+        const albumId = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+        const detail = db.getAlbumDetail(albumId);
+        const firstTrack = detail?.tracks.find((t) => t.source === 'gdrive');
+        if (!firstTrack) {
+          return new Response('Not found', { status: 404 });
+        }
+        const artUrl = await ensureGdriveTrackArtwork(firstTrack.id, db);
+        if (!artUrl || !artUrl.startsWith(`${ARTWORK_SCHEME}://art/`)) {
+          return new Response('Not found', { status: 404 });
+        }
+        const file = decodeURIComponent(artUrl.slice(`${ARTWORK_SCHEME}://art/`.length));
+        return serveCachedArtworkFile(file, wParam, root);
+      }
+
+      const file = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+      return serveCachedArtworkFile(file, wParam, root);
     } catch {
       return new Response('Bad request', { status: 400 });
     }
@@ -195,9 +236,15 @@ export function registerLocalSourceProtocol(): void {
   protocol.handle(LOCAL_SRC_SCHEME, (request) => handleLocalSourceRequest(request, db));
 }
 
+export function registerGdriveSourceProtocol(): void {
+  const db = getLibraryDb();
+  protocol.handle(GDRIVE_SRC_SCHEME, (request) => handleGdriveSourceRequest(request, db));
+}
+
 function buildRcloneEntry(db: LibraryDatabase, registry: SourceRegistry, src: RcloneSourceConfig) {
   return {
     ...src,
+    trackCount: db.countSourceTracks(src.id),
     status: registry.rclonePool.getStatus(src.id),
   };
 }
@@ -212,6 +259,7 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
   registerWritebackNotifier(() => writebackManager.kick());
   registerArtworkProtocol();
   registerLocalSourceProtocol();
+  registerGdriveSourceProtocol();
 
   writebackManager.onChange((summary) => {
     const win = getMainWindow();
@@ -219,7 +267,9 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
       win.webContents.send('bitchord-metadata:writeback-change', summary);
     }
   });
-  writebackManager.start();
+  if (ENABLE_CLOUD_WRITEBACK) {
+    writebackManager.start();
+  }
 
   downloadManager.onChange((items) => {
     const win = getMainWindow();
@@ -235,6 +285,13 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     }
   };
 
+  const broadcastDurationUpdated = (id: string, duration: number | null) => {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('track:duration-updated', { id, duration });
+    }
+  };
+
   rclonePool.onStatusChange(({ statuses }) => {
     const win = getMainWindow();
     if (win && !win.isDestroyed()) {
@@ -243,22 +300,24 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
   });
 
   // Silently start every enabled rclone source on launch, and run Sync on launch where configured.
-  for (const src of listRcloneSources(db)) {
-    if (!src.enabled || !src.remote.trim()) continue;
-    const effective = resolveEffectiveRcloneConfig(db, src);
-    void rclonePool
-      .start(src.id, effective)
-      .then(async (status) => {
-        if (status.state !== 'running') return;
-        const latest = getRcloneSource(db, src.id);
-        if (!latest?.syncOnLaunch) return;
-        const health = await rclonePool.healthCheck(src.id);
-        if (!health.ok) return;
-        await registry.scanSource(src.id, sendScanProgress, { force: false });
-      })
-      .catch((err) => {
-        console.warn(`Breve: background rclone startup/sync failed for ${src.id}:`, err);
-      });
+  if (ENABLE_RCLONE_UI) {
+    for (const src of listRcloneSources(db)) {
+      if (!src.enabled || !src.remote.trim()) continue;
+      const effective = resolveEffectiveRcloneConfig(db, src);
+      void rclonePool
+        .start(src.id, effective)
+        .then(async (status) => {
+          if (status.state !== 'running') return;
+          const latest = getRcloneSource(db, src.id);
+          if (!latest?.syncOnLaunch) return;
+          const health = await rclonePool.healthCheck(src.id);
+          if (!health.ok) return;
+          await registry.scanSource(src.id, sendScanProgress, { force: false });
+        })
+        .catch((err) => {
+          console.warn(`Breve: background rclone startup/sync failed for ${src.id}:`, err);
+        });
+    }
   }
 
   // Quietly sync local folders on launch if enabled.
@@ -283,14 +342,23 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
   });
 
   ipcMain.handle('bitchord-library:albums', (event) => {
-    return fromPage(event) ? db.getAlbums() : [];
+    if (!fromPage(event)) return [];
+    return db.getAlbums().map((album) =>
+      album.source === 'gdrive' && !album.artworkPath
+        ? { ...album, artworkPath: gdriveAlbumLazyArtworkUrl(album.id) }
+        : album,
+    );
   });
 
   ipcMain.handle('bitchord-library:album', (event, albumId: unknown) => {
     if (!fromPage(event) || typeof albumId !== 'string') return null;
     const detail = db.getAlbumDetail(albumId);
     if (!detail) return null;
-    return { album: detail.album, tracks: detail.tracks.map((t) => registry.resolveTrack(t)) };
+    const album =
+      detail.album.source === 'gdrive' && !detail.album.artworkPath
+        ? { ...detail.album, artworkPath: gdriveAlbumLazyArtworkUrl(detail.album.id) }
+        : detail.album;
+    return { album, tracks: detail.tracks.map((t) => registry.resolveTrack(t)) };
   });
 
   ipcMain.handle('bitchord-library:artists', (event) => {
@@ -361,6 +429,21 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     return false;
   });
 
+  ipcMain.handle('bitchord-library:clear-source', (event, sourceId: unknown) => {
+    if (!fromPage(event) || typeof sourceId !== 'string' || !isValidSourceId(sourceId)) return null;
+    if (activeScanAbort) {
+      activeScanAbort.abort();
+      activeScanAbort = null;
+    }
+    const res = db.clearSourceTracks(sourceId);
+    const payload = { source: sourceId, removedTracks: res.removedTracks, removedIds: res.removedIds };
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('bitchord-library:source-cleared', payload);
+    }
+    return payload;
+  });
+
   ipcMain.handle('bitchord-library:health', async (event, sourceId: unknown) => {
     if (!fromPage(event) || typeof sourceId !== 'string' || !isValidSourceId(sourceId)) {
       return { ok: false, message: 'Invalid source' };
@@ -371,7 +454,11 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
   // ---- Local Folders IPC --------------------------------------------------------
 
   ipcMain.handle('bitchord-local:get-config', (event) => {
-    return fromPage(event) ? loadLocalConfig(db) : null;
+    if (!fromPage(event)) return null;
+    return {
+      ...loadLocalConfig(db),
+      trackCount: db.countSourceTracks('local'),
+    };
   });
 
   ipcMain.handle('bitchord-local:add-folder', async (event, folderPath?: unknown) => {
@@ -521,6 +608,13 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     if (track.source === 'local') {
       console.log(`[${new Date().toISOString()}] [stream] start track=${trackId} mode=local ms=${Date.now() - t0}`);
       return { url: localStreamUrl(trackId), isLocal: true, localPath: track.sourcePath };
+    }
+    if (track.source === 'gdrive') {
+      if (!track.artworkPath) {
+        void ensureGdriveTrackArtwork(trackId, db).catch(() => {});
+      }
+      console.log(`[${new Date().toISOString()}] [stream] start track=${trackId} mode=gdrive ms=${Date.now() - t0}`);
+      return { url: gdriveStreamUrl(trackId), isLocal: false, localPath: null };
     }
     const live = await resolveLiveRcloneStreamUrl(track);
     if (!live.url) {
@@ -854,11 +948,15 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
 
   ipcMain.handle('bitchord-library:save-duration', (event, trackId: unknown, durationSec: unknown) => {
     if (!fromPage(event) || typeof trackId !== 'string' || !trackId) return false;
-    if (typeof durationSec !== 'number' || !Number.isFinite(durationSec) || durationSec <= 0) return false;
+    if (typeof durationSec !== 'number' || !Number.isFinite(durationSec) || durationSec <= 1 || durationSec >= 7200) {
+      return false;
+    }
     const existing = db.getTrackById(trackId);
     if (!existing) return false;
-    if (existing.duration > 0 && Math.abs(existing.duration - durationSec) <= 2) return false;
-    return db.updateTrackDurationOnly(trackId, durationSec);
+    if (existing.duration && existing.duration > 0 && Math.abs(existing.duration - durationSec) <= 2) return false;
+    const ok = db.updateTrackDurationOnly(trackId, durationSec);
+    if (ok) broadcastDurationUpdated(trackId, durationSec);
+    return ok;
   });
 
   ipcMain.handle('bitchord-library:remeasure-duration', async (event, trackId: unknown) => {
@@ -875,8 +973,12 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
       const meta = await parseFile(localFile, { duration: true, skipCovers: true });
       const fmt = formatNameForExt(extname(localFile), meta.format.container, meta.format.codec);
       const dur = resolveTrackDurationSeconds(meta.format, fmt, st.size, st.size);
-      const br = dur > 0 ? Math.round((st.size * 8) / dur / 1000) : track.bitrate;
-      db.updateTrackDurationOnly(trackId, dur, br);
+      if (dur && dur > 0) {
+        const br = Math.round((st.size * 8) / dur / 1000);
+        if (db.updateTrackDurationOnly(trackId, dur, br)) {
+          broadcastDurationUpdated(trackId, dur);
+        }
+      }
       return db.getTrackById(trackId);
     }
     if (isRcloneSourceId(track.source)) {
@@ -898,7 +1000,11 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
         track.source,
         track.id,
       );
-      db.updateTrackDurationOnly(trackId, parsed.duration, parsed.bitrate);
+      if (parsed.duration && parsed.duration > 0) {
+        if (db.updateTrackDurationOnly(trackId, parsed.duration, parsed.bitrate)) {
+          broadcastDurationUpdated(trackId, parsed.duration);
+        }
+      }
       return db.getTrackById(trackId);
     }
     return null;
@@ -909,8 +1015,11 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     const stats = db.rebuildLibraryCache();
     const sourcesToScan: SourceId[] = [];
     if (loadLocalConfig(db).folders.length > 0) sourcesToScan.push('local');
-    for (const s of listRcloneSources(db)) {
-      if (s.enabled) sourcesToScan.push(s.id);
+    if (loadGdriveFolders(db).length > 0) sourcesToScan.push('gdrive');
+    if (ENABLE_RCLONE_UI) {
+      for (const s of listRcloneSources(db)) {
+        if (s.enabled) sourcesToScan.push(s.id);
+      }
     }
     const ac = new AbortController();
     activeScanAbort = ac;
@@ -933,5 +1042,72 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
       if (activeScanAbort === ac) activeScanAbort = null;
     }
     return { ...stats, results, cancelled: ac.signal.aborted };
+  });
+
+  // ---- Direct Google Drive (BYOK) IPC ----------------------------------------
+
+  ipcMain.handle('bitchord-gdrive:get-status', (event) => {
+    if (!fromPage(event)) return null;
+    const status = getGdriveAuthStatus(db);
+    return {
+      ...status,
+      folders: loadGdriveFolders(db),
+      trackCount: db.countSourceTracks('gdrive'),
+    };
+  });
+
+  ipcMain.handle('bitchord-gdrive:save-credentials', (event, clientId: unknown, clientSecret: unknown) => {
+    if (!fromPage(event) || typeof clientId !== 'string') return { ok: false, error: 'Invalid Client ID' };
+    saveGdriveClientCredentials(db, clientId, typeof clientSecret === 'string' ? clientSecret : '');
+    return { ok: true };
+  });
+
+  ipcMain.handle('bitchord-gdrive:connect', async (event, clientId?: unknown, clientSecret?: unknown) => {
+    if (!fromPage(event)) return { ok: false, connected: false, error: 'Unauthorized caller' };
+    try {
+      const existing = getGdriveAuthStatus(db);
+      const idToUse = typeof clientId === 'string' && clientId.trim() ? clientId.trim() : existing.clientId;
+      const secretToUse = typeof clientSecret === 'string' ? clientSecret : undefined;
+      const status = await startGoogleDriveAuth(db, idToUse, secretToUse);
+      return {
+        ok: status.connected,
+        connected: status.connected,
+        email: status.email ?? null,
+        error: status.connected ? undefined : 'Google sign-in completed but credentials were not saved.',
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      logWarn('gdrive-ipc', `bitchord-gdrive:connect failed: ${message}`);
+      return { ok: false, connected: false, error: message };
+    }
+  });
+
+  ipcMain.handle('bitchord-gdrive:disconnect', (event) => {
+    if (!fromPage(event)) return { ok: false };
+    disconnectGoogleDrive(db);
+    return { ok: true };
+  });
+
+  ipcMain.handle('bitchord-gdrive:list-folders', async (event, parentId?: unknown) => {
+    if (!fromPage(event)) return { folders: [], error: 'Unauthorized caller' };
+    try {
+      const folders = await listDriveSubfolders(db, typeof parentId === 'string' ? parentId : 'root');
+      return { folders };
+    } catch (err) {
+      return { folders: [], error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('bitchord-gdrive:get-folders', (event) => {
+    return fromPage(event) ? loadGdriveFolders(db) : [];
+  });
+
+  ipcMain.handle('bitchord-gdrive:set-folders', (event, folders: unknown) => {
+    if (!fromPage(event) || !Array.isArray(folders)) return [];
+    const cleaned = folders
+      .filter((f): f is { id: string; name: string } => Boolean(f && typeof f === 'object' && typeof (f as { id?: unknown }).id === 'string' && typeof (f as { name?: unknown }).name === 'string'))
+      .map((f) => ({ id: f.id, name: f.name }));
+    saveGdriveFolders(db, cleaned);
+    return loadGdriveFolders(db);
   });
 }

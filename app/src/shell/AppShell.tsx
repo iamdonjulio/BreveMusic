@@ -8,6 +8,7 @@ import { isMobileBrowser } from '@/lib/platform';
 import { queryClient } from '@/lib/queryClient';
 import { desktop } from '@/desktop';
 import { useGlobalSearch } from '@/state/search';
+import { usePlayer } from '@/state/player';
 import { useUi } from '@/state/ui';
 import { startConfigSync } from '@/desktopConfigSync';
 import { useDesktopPlaybackSync } from '@/desktopPlaybackSync';
@@ -149,6 +150,40 @@ export function AppShell() {
         if (p.phase === 'done') {
           void queryClient.invalidateQueries({ queryKey: ['music'] });
         }
+      }),
+    [],
+  );
+  useEffect(
+    () =>
+      desktop?.library?.onDurationUpdated?.(() => {
+        void queryClient.invalidateQueries({ queryKey: ['music'] });
+      }),
+    [],
+  );
+  useEffect(
+    () =>
+      desktop?.library?.onSourceCleared?.(({ removedIds }) => {
+        const removedSet = new Set(removedIds);
+        const state = usePlayer.getState();
+        if (state.nowPlaying?.videoId && removedSet.has(state.nowPlaying.videoId)) {
+          if (state.status === 'playing' || state.status === 'loading' || state.status === 'buffering') {
+            state.togglePlay();
+          }
+          const remainingQueue = state.queue.filter((e) => !removedSet.has(e.track.videoId));
+          usePlayer.setState({
+            nowPlaying: null,
+            queue: remainingQueue,
+            index: -1,
+            status: 'idle',
+          });
+        } else if (removedSet.size > 0 && state.queue.some((e) => removedSet.has(e.track.videoId))) {
+          const currentEntry = state.queue[state.index];
+          const remainingQueue = state.queue.filter((e) => !removedSet.has(e.track.videoId));
+          const nextIdx = currentEntry ? remainingQueue.indexOf(currentEntry) : -1;
+          usePlayer.setState({ queue: remainingQueue, index: nextIdx });
+        }
+        void queryClient.invalidateQueries({ queryKey: ['music'] });
+        void queryClient.invalidateQueries({ queryKey: ['audio-features'] });
       }),
     [],
   );

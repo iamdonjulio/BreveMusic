@@ -184,6 +184,7 @@ describe('rclone directory crawler & fallback tag parser', () => {
         discNumber: null,
         year: 2025,
         duration: 2,
+        durationVerified: true,
         format: 'WAV',
         bitrate: 1411,
         sampleRate: 44100,

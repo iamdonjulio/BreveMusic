@@ -5,6 +5,7 @@ import { extname } from 'node:path';
 import type { IAudioMetadata } from 'music-metadata';
 import type { ScanProgress, SourceId, SourceScanResult, SourceTrack } from '@bitchord/shared/sources';
 import type { LibraryDatabase } from '../library/db';
+import { fetchRangeChunk, parseTotalSizeFromHeaders } from '../library/rangeReader';
 import { logInfo, logWarn } from '../logging/logger';
 import {
   fallbackMetadataFromPath,
@@ -237,68 +238,6 @@ export async function crawlAudioFiles(
   }
 
   return files;
-}
-
-function parseTotalSizeFromHeaders(headers: Headers): number | undefined {
-  const contentRange = headers.get('content-range');
-  if (contentRange) {
-    const match = /\/(\d+)\s*$/i.exec(contentRange);
-    if (match) {
-      const total = Number.parseInt(match[1]!, 10);
-      if (Number.isFinite(total) && total > 0) return total;
-    }
-  }
-  const contentLength = headers.get('content-length');
-  if (contentLength) {
-    const len = Number.parseInt(contentLength, 10);
-    if (Number.isFinite(len) && len > 0) return len;
-  }
-  return undefined;
-}
-
-async function fetchRangeChunk(
-  url: string,
-  endByte: number,
-  fetchFn: typeof fetch,
-  signal?: AbortSignal,
-  startByte = 0,
-): Promise<{ bytes: Uint8Array; totalSize?: number; lastModified: number }> {
-  const retryDelays = [400, 1000, 2500];
-  let attempt = 0;
-  while (true) {
-    const response = await fetchFn(url, {
-      headers: { Range: `bytes=${startByte}-${endByte}` },
-      signal,
-    });
-    if ((response.status === 429 || response.status === 503) && attempt < retryDelays.length) {
-      const waitMs = retryDelays[attempt++]!;
-      await new Promise<void>((resolve, reject) => {
-        if (signal?.aborted) {
-          reject(new DOMException('Aborted', 'AbortError'));
-          return;
-        }
-        const timer = setTimeout(resolve, waitMs);
-        signal?.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(timer);
-            reject(new DOMException('Aborted', 'AbortError'));
-          },
-          { once: true },
-        );
-      });
-      continue;
-    }
-    if (!response.ok && response.status !== 206) {
-      throw new Error(`HTTP ${response.status} fetching header for ${url}`);
-    }
-    const totalSize = parseTotalSizeFromHeaders(response.headers);
-    const lastModHeader = response.headers.get('last-modified');
-    const parsedDate = lastModHeader ? Date.parse(lastModHeader) : NaN;
-    const lastModified = Number.isFinite(parsedDate) ? parsedDate : Date.now();
-    const buf = new Uint8Array(await response.arrayBuffer());
-    return { bytes: buf, totalSize, lastModified };
-  }
 }
 
 function parseRiffListInfo(bytes: Uint8Array): Partial<{
@@ -588,7 +527,7 @@ export async function parseAudioTrackWithRange(
   const resolvedFormat = formatNameForExt(ext, format?.container, format?.codec);
   const duration = resolveTrackDurationSeconds(format, resolvedFormat, totalBytes, chunk.bytes.byteLength);
   const bitrate =
-    totalBytes && duration > 0
+    totalBytes && duration && duration > 0
       ? Math.round((totalBytes * 8) / duration / 1000)
       : format?.bitrate && Number.isFinite(format.bitrate)
         ? Math.round(format.bitrate / 1000)
@@ -628,6 +567,7 @@ export async function parseAudioTrackWithRange(
     logWarn('rclone-indexer', `no parsed metadata for ${file.relativePath} (${resolvedFormat}), using fallback`);
   }
 
+  const effectiveMod = file.modifiedAt ?? chunk.lastModified;
   return {
     id: existingId || stableTrackId(file.relativePath, sourceId),
     title: common?.title?.trim() || tailInfo.title || fallback.title,
@@ -639,6 +579,9 @@ export async function parseAudioTrackWithRange(
     year: common?.year ?? tailInfo.year ?? fallback.year,
     isrc,
     duration,
+    durationVerified: duration !== null,
+    verifiedSize: duration !== null ? (totalBytes ?? null) : null,
+    verifiedModtime: duration !== null && effectiveMod ? String(effectiveMod) : null,
     format: resolvedFormat,
     bitrate,
     sampleRate: format?.sampleRate ?? null,
@@ -652,7 +595,7 @@ export async function parseAudioTrackWithRange(
     remoteModTime: file.modifiedAt ?? null,
     genre: common?.genres?.filter(Boolean).join(', ').trim() || tailInfo.genre || null,
     copyright: common?.copyright?.trim() || tailInfo.copyright || null,
-    modifiedAt: file.modifiedAt ?? chunk.lastModified,
+    modifiedAt: effectiveMod,
   };
 }
 
@@ -722,9 +665,21 @@ export async function crawlAndIndexRclone({
       existing !== undefined && file.modifiedAt !== undefined && existing.modifiedAt === file.modifiedAt;
     const sizeMatches =
       existing !== undefined && (existing.size == null || file.size === undefined || existing.size === file.size);
+    const verifiedMatches =
+      existing !== undefined &&
+      Boolean(existing.durationVerified) &&
+      (existing.verifiedSize == null || file.size === undefined || existing.verifiedSize === file.size) &&
+      (existing.verifiedModtime == null ||
+        file.modifiedAt === undefined ||
+        existing.verifiedModtime === String(file.modifiedAt));
     const isLockedValid =
-      existing !== undefined && (existing.metadataLocked || existing.tagSyncStatus === 'pending') && existing.duration > 0;
-    if ((!force && existing && modMatches && sizeMatches) || (isLockedValid && modMatches && sizeMatches)) {
+      existing !== undefined &&
+      (existing.metadataLocked || existing.tagSyncStatus === 'pending') &&
+      Boolean(existing.duration && existing.duration > 0);
+    if (
+      (!force && existing && modMatches && sizeMatches && verifiedMatches) ||
+      (isLockedValid && modMatches && sizeMatches)
+    ) {
       skippedTracks.push(existing);
     } else {
       toIndex.push({ file, existingId: existing?.id });

@@ -35,8 +35,8 @@ export function browseHref(link: BrowseLink): string {
   return `/browse/${encodeURIComponent(link.browseId)}${query}`;
 }
 
-export function formatDuration(seconds: number | null): string {
-  if (seconds == null || !Number.isFinite(seconds)) return '';
+export function formatDuration(seconds?: number | null): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return '--:--';
   const s = Math.round(seconds);
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);

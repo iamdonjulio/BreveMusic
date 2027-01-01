@@ -28,6 +28,7 @@ import {
 import { serveUpdates } from './updates';
 import { ARTWORK_SCHEME } from './library/db';
 import { closeLibraryDb, serveLibrary } from './library/ipc';
+import { GDRIVE_SRC_SCHEME } from './gdrive/protocol';
 import { LOCAL_SRC_SCHEME } from './local/indexer';
 
 
@@ -74,6 +75,10 @@ protocol.registerSchemesAsPrivileged([
   },
   {
     scheme: LOCAL_SRC_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
+  },
+  {
+    scheme: GDRIVE_SRC_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
   },
 ]);

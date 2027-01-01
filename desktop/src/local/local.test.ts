@@ -15,9 +15,9 @@ function makeTempDir(prefix = 'breve-local-test-'): string {
   return dir;
 }
 
-function makeWavFile(sampleRate = 48000, channels = 2, bitDepth = 24, durationSec = 2): Uint8Array {
+function makeWavFile(sampleRate = 8000, channels = 1, bitDepth = 8, durationSec = 2): Uint8Array {
   const dataSize = sampleRate * channels * (bitDepth / 8) * durationSec;
-  const totalBytes = 44 + 1024;
+  const totalBytes = 44 + dataSize;
   const buf = new Uint8Array(totalBytes);
   const view = new DataView(buf.buffer);
   const writeStr = (offset: number, s: string) => {
@@ -55,8 +55,8 @@ describe('Local Folders source & HTTP Range protocol', () => {
     const track1Path = join(albumDir, '01 - Karale.wav');
     const track2Path = join(albumDir, '02 - Poove.wav');
     const ignoredPath = join(albumDir, 'cover.jpg');
-    writeFileSync(track1Path, makeWavFile(48000, 2, 24, 2));
-    writeFileSync(track2Path, makeWavFile(44100, 2, 16, 3));
+    writeFileSync(track1Path, makeWavFile(8000, 1, 8, 2));
+    writeFileSync(track2Path, makeWavFile(8000, 1, 8, 3));
     writeFileSync(ignoredPath, new Uint8Array([1, 2, 3]));
 
     const db = new LibraryDatabase(join(work, 'library.sqlite'), join(work, 'artwork'));

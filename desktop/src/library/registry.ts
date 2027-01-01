@@ -8,6 +8,7 @@ import {
   type SourceProvider,
   type SourceTrack,
 } from '@bitchord/shared/sources';
+import { GdriveSourceProvider } from '../gdrive/provider';
 import { LocalSourceProvider } from '../local/provider';
 import { listRcloneSources } from '../rclone/config';
 import { RcloneProcessPool } from '../rclone/process';
@@ -18,15 +19,21 @@ export class SourceRegistry {
   private readonly providers = new Map<SourceId, SourceProvider>();
   private readonly activeScans = new Map<SourceId, Promise<ScanResult>>();
   readonly localProvider: LocalSourceProvider;
+  private readonly enableRclone: boolean;
 
   constructor(
     private readonly db: LibraryDatabase,
     readonly rclonePool = new RcloneProcessPool(),
+    options: { enableRclone?: boolean } = {},
   ) {
+    this.enableRclone = options.enableRclone ?? true;
     this.localProvider = new LocalSourceProvider(db);
     this.register(this.localProvider);
+    this.register(new GdriveSourceProvider(db));
     this.register(jellyfinSourceStub);
-    this.syncRcloneProviders();
+    if (this.enableRclone) {
+      this.syncRcloneProviders();
+    }
   }
 
   register(provider: SourceProvider): void {
@@ -74,8 +81,19 @@ export class SourceRegistry {
     }
     if (!provider) return track;
     const resolvedUrl = provider.getStreamUrl(track);
-    if (typeof resolvedUrl !== 'string' || resolvedUrl === track.streamUrl) return track;
-    return { ...track, streamUrl: resolvedUrl };
+    const rawArt = !track.artworkPath && track.source === 'gdrive' ? provider.getArtwork(track) : track.artworkPath;
+    const resolvedArt = typeof rawArt === 'string' ? rawArt : track.artworkPath;
+    if (
+      (typeof resolvedUrl !== 'string' || resolvedUrl === track.streamUrl) &&
+      resolvedArt === track.artworkPath
+    ) {
+      return track;
+    }
+    return {
+      ...track,
+      streamUrl: typeof resolvedUrl === 'string' ? resolvedUrl : track.streamUrl,
+      artworkPath: resolvedArt ?? track.artworkPath,
+    };
   }
 
   async healthCheck(id: SourceId): Promise<SourceHealth> {
@@ -107,6 +125,15 @@ export class SourceRegistry {
     options?: { force?: boolean; signal?: AbortSignal },
   ): Promise<ScanResult> {
     if (isRcloneSourceId(id)) {
+      if (!this.enableRclone) {
+        return {
+          source: id,
+          indexedCount: 0,
+          removedCount: 0,
+          errors: ['rclone source is disabled.'],
+          durationMs: 0,
+        };
+      }
       this.syncRcloneProviders();
     }
     const provider = this.providers.get(id);

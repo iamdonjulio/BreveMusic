@@ -321,7 +321,12 @@ interface DesktopApi {
     remeasureDuration?(trackId: string): Promise<SourceTrack | null>;
     rebuildCache?(): Promise<{ preservedLocked: number; clearedUnlocked: number; results: ScanResult[]; cancelled?: boolean } | null>;
     cancelScan?(): Promise<boolean>;
+    clearSource?(sourceId: SourceId): Promise<{ source: SourceId; removedTracks: number; removedIds: string[] } | null>;
     onScanProgress(callback: (progress: ScanProgress) => void): () => void;
+    onSourceCleared?(
+      callback: (payload: { source: SourceId; removedTracks: number; removedIds: string[] }) => void,
+    ): () => void;
+    onDurationUpdated?(callback: (payload: { id: string; duration: number | null }) => void): () => void;
   };
   audiometa?: {
     getConfig(): Promise<{ configured: boolean }>;
@@ -379,11 +384,34 @@ interface DesktopApi {
     removeTrack(playlistId: string, trackId: string): Promise<boolean>;
     delete(playlistId: string): Promise<boolean>;
   };
+  /** Direct read-only Google Drive source (desktop/src/gdrive/). */
+  gdrive?: {
+    getStatus(): Promise<{
+      hasCredentials: boolean;
+      clientId: string;
+      hasClientSecret: boolean;
+      connected: boolean;
+      email: string | null;
+      encryptionAvailable: boolean;
+      folders: Array<{ id: string; name: string }>;
+      trackCount: number;
+    } | null>;
+    saveCredentials(clientId: string, clientSecret?: string): Promise<{ ok: boolean; error?: string }>;
+    connect(
+      clientId?: string,
+      clientSecret?: string,
+    ): Promise<{ ok: boolean; connected?: boolean; email?: string | null; error?: string }>;
+    disconnect(): Promise<{ ok: boolean }>;
+    listFolders(parentId?: string): Promise<{ folders: Array<{ id: string; name: string }>; error?: string }>;
+    getFolders(): Promise<Array<{ id: string; name: string }>>;
+    setFolders(folders: Array<{ id: string; name: string }>): Promise<Array<{ id: string; name: string }>>;
+  };
   /** Local folder library source (desktop/src/local/). */
   local?: {
     getConfig(): Promise<{
       folders: Array<{ path: string; name: string }>;
       syncOnLaunch: boolean;
+      trackCount?: number;
     } | null>;
     addFolder(folderPath?: string): Promise<{
       folders: Array<{ path: string; name: string }>;
@@ -411,6 +439,7 @@ interface DesktopApi {
         enabled: boolean;
         syncOnLaunch: boolean;
         lastScannedAt: number | null;
+        trackCount?: number;
         status: {
           state: 'stopped' | 'starting' | 'running' | 'error';
           pid: number | null;

@@ -85,7 +85,7 @@ function SongInfoCard({ track }: { track: Track }) {
     info?.releaseDate ?? info?.releaseYear ?? (sourceTrack?.year ? String(sourceTrack.year) : null);
 
   const durationSec = sourceTrack?.duration || track.durationSec || playing?.durationSec || 0;
-  const durationValue = durationSec > 0 ? formatDuration(durationSec) : null;
+  const durationValue = formatDuration(durationSec);
   const formatValue = sourceTrack?.format?.trim() || playing?.format || playing?.stream?.codec || null;
   const sampleBitValue = formatSampleRateBitDepth(
     sourceTrack?.sampleRate ?? playing?.stream?.sampleRateHz ?? null,

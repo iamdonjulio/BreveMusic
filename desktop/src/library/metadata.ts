@@ -125,8 +125,18 @@ export function fallbackMetadataFromPath(relativePath: string, folderHint?: stri
 }
 
 /**
- * Resolves accurate track duration in seconds, guarding against truncated-chunk
- * estimates (e.g. ~24s from a 2 MB HTTP Range header read on FLAC/WAV).
+ * Validates a duration returned by `music-metadata`: accepts only finite numbers
+ * strictly between 1s and 2h (7200s). Returns `null` otherwise.
+ */
+export function validateMusicMetadataDuration(duration?: number | null): number | null {
+  if (typeof duration !== 'number' || !Number.isFinite(duration)) return null;
+  if (duration <= 1 || duration >= 7200) return null;
+  return duration;
+}
+
+/**
+ * Resolves accurate track duration in seconds from `music-metadata`, guarding
+ * against invalid/inflated values and returning `null` when unverified.
  */
 export function resolveTrackDurationSeconds(
   format: {
@@ -140,7 +150,7 @@ export function resolveTrackDurationSeconds(
   resolvedFormat: string,
   totalBytes?: number,
   parsedBytes?: number,
-): number {
+): number | null {
   let duration = format?.duration && Number.isFinite(format.duration) ? format.duration : 0;
   let hasExactDuration = false;
 
@@ -177,8 +187,6 @@ export function resolveTrackDurationSeconds(
     }
   }
 
-  // Only estimate from bitrate when exact sample/PCM duration is unavailable
-  // and bitrate is a plausible audio bitrate (>= 32 kbps) rather than a partial-chunk artifact.
   if (
     !hasExactDuration &&
     totalBytes &&
@@ -190,10 +198,10 @@ export function resolveTrackDurationSeconds(
     format.bitrate >= 32_000
   ) {
     const estDuration = (totalBytes * 8) / format.bitrate;
-    if (estDuration > duration * 1.5 && estDuration <= 7200) {
+    if (estDuration > duration * 1.5 && estDuration < 7200) {
       duration = estDuration;
     }
   }
 
-  return duration;
+  return validateMusicMetadataDuration(duration);
 }

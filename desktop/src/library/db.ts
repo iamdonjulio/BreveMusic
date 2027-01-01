@@ -48,7 +48,11 @@ interface TrackRow {
   track_number: number | null;
   disc_number: number | null;
   year: number | null;
-  duration: number;
+  duration: number | null;
+  duration_verified: number;
+  verified_size: number | null;
+  verified_modtime: string | null;
+  md5_checksum: string | null;
   format: string;
   bitrate: number | null;
   sample_rate: number | null;
@@ -142,7 +146,11 @@ function rowToTrack(row: TrackRow): SourceTrack {
     trackNumber: row.track_number,
     discNumber: row.disc_number,
     year: row.year,
-    duration: row.duration,
+    duration: row.duration ?? null,
+    durationVerified: Boolean(row.duration_verified),
+    verifiedSize: row.verified_size ?? null,
+    verifiedModtime: row.verified_modtime ?? null,
+    md5Checksum: row.md5_checksum ?? null,
     format: row.format,
     bitrate: row.bitrate,
     sampleRate: row.sample_rate,
@@ -189,14 +197,20 @@ function rowToAlbum(row: AlbumRow): SourceAlbum {
 export class LibraryDatabase {
   private readonly db: DatabaseSync;
   readonly artworkDir: string;
+  private readonly hideRclone: boolean;
 
-  constructor(dbPath: string, artworkDir: string) {
+  constructor(dbPath: string, artworkDir: string, options: { hideRclone?: boolean } = {}) {
     mkdirSync(dirname(dbPath), { recursive: true });
     mkdirSync(artworkDir, { recursive: true });
     this.artworkDir = artworkDir;
+    this.hideRclone = Boolean(options.hideRclone);
     this.db = new DatabaseSync(dbPath);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;');
     this.migrate();
+  }
+
+  private get activeSourceClause(): string {
+    return this.hideRclone ? "source NOT LIKE 'rcl%' AND source != 'rclone'" : '1 = 1';
   }
 
   private migrate(): void {
@@ -210,7 +224,7 @@ export class LibraryDatabase {
         track_number INTEGER,
         disc_number INTEGER,
         year INTEGER,
-        duration REAL NOT NULL,
+        duration REAL,
         format TEXT NOT NULL,
         bitrate INTEGER,
         sample_rate INTEGER,
@@ -352,8 +366,9 @@ export class LibraryDatabase {
       }
     }
 
-    const cols = this.db.prepare('PRAGMA table_info(tracks)').all() as unknown as Array<{ name: string }>;
+    const cols = this.db.prepare('PRAGMA table_info(tracks)').all() as unknown as Array<{ name: string; notnull: number }>;
     const existingCols = new Set(cols.map((c) => c.name));
+    const durationCol = cols.find((c) => c.name === 'duration');
     const additions: Array<[string, string]> = [
       ['size', 'INTEGER'],
       ['genre', 'TEXT'],
@@ -373,6 +388,10 @@ export class LibraryDatabase {
       ['custom_cover_path', 'TEXT'],
       ['remote_mod_time', 'INTEGER'],
       ['remote_size', 'INTEGER'],
+      ['duration_verified', 'INTEGER DEFAULT 0'],
+      ['verified_size', 'INTEGER'],
+      ['verified_modtime', 'TEXT'],
+      ['md5_checksum', 'TEXT'],
     ];
     for (const [col, def] of additions) {
       if (!existingCols.has(col)) {
@@ -380,8 +399,106 @@ export class LibraryDatabase {
       }
     }
 
+    if (durationCol?.notnull === 1) {
+      this.makeDurationNullable();
+    }
+
     this.migrateLegacyRcloneSource();
+    this.cleanupBogusDurationsOnce();
     this.normalizeInflatedDurations();
+  }
+
+  private makeDurationNullable(): void {
+    this.db.exec('PRAGMA foreign_keys = OFF; BEGIN;');
+    try {
+      this.db.exec(`
+        ALTER TABLE tracks RENAME TO tracks_legacy_dur;
+        CREATE TABLE tracks (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          artist TEXT NOT NULL,
+          album TEXT NOT NULL,
+          album_artist TEXT NOT NULL,
+          track_number INTEGER,
+          disc_number INTEGER,
+          year INTEGER,
+          duration REAL,
+          format TEXT NOT NULL,
+          bitrate INTEGER,
+          sample_rate INTEGER,
+          bit_depth INTEGER,
+          artwork_path TEXT,
+          stream_url TEXT NOT NULL,
+          source TEXT NOT NULL,
+          source_path TEXT NOT NULL,
+          size INTEGER,
+          modified_at INTEGER NOT NULL,
+          genre TEXT,
+          label TEXT,
+          copyright TEXT,
+          isrc TEXT,
+          upc TEXT,
+          composer TEXT,
+          release_type TEXT,
+          explicit INTEGER,
+          comment TEXT,
+          track_total INTEGER,
+          disc_total INTEGER,
+          lyrics TEXT,
+          metadata_locked INTEGER NOT NULL DEFAULT 0,
+          tag_sync_status TEXT,
+          custom_cover_path TEXT,
+          remote_mod_time INTEGER,
+          remote_size INTEGER,
+          duration_verified INTEGER DEFAULT 0,
+          verified_size INTEGER,
+          verified_modtime TEXT,
+          UNIQUE(source, source_path)
+        );
+        INSERT INTO tracks SELECT
+          id, title, artist, album, album_artist, track_number, disc_number, year,
+          duration, format, bitrate, sample_rate, bit_depth, artwork_path,
+          stream_url, source, source_path, size, modified_at,
+          genre, label, copyright, isrc, upc, composer, release_type, explicit, comment,
+          track_total, disc_total, lyrics, metadata_locked, tag_sync_status, custom_cover_path,
+          remote_mod_time, remote_size, duration_verified, verified_size, verified_modtime
+        FROM tracks_legacy_dur;
+        DROP TABLE tracks_legacy_dur;
+        CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
+        CREATE INDEX IF NOT EXISTS idx_tracks_album_artist ON tracks(album_artist);
+        CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
+        CREATE INDEX IF NOT EXISTS idx_tracks_title ON tracks(title);
+        CREATE INDEX IF NOT EXISTS idx_tracks_source ON tracks(source);
+      `);
+      this.db.exec('COMMIT; PRAGMA foreign_keys = ON;');
+    } catch (err) {
+      this.db.exec('ROLLBACK; PRAGMA foreign_keys = ON;');
+      throw err;
+    }
+  }
+
+  /**
+   * One-time migration clearing existing bogus durations (null, <=0, or >3600s)
+   * so they re-verify cleanly via music-metadata on the next scan.
+   */
+  private cleanupBogusDurationsOnce(): void {
+    const done = this.getSetting<boolean>('duration_verified_cleanup_v1');
+    if (done) return;
+    const info = this.db
+      .prepare(
+        `UPDATE tracks
+         SET duration = NULL,
+             duration_verified = 0,
+             verified_size = NULL,
+             verified_modtime = NULL,
+             modified_at = CASE WHEN metadata_locked = 0 THEN 0 ELSE modified_at END
+         WHERE duration IS NULL OR duration <= 0 OR duration > 3600`,
+      )
+      .run();
+    this.setSetting('duration_verified_cleanup_v1', true);
+    if (Number(info.changes ?? 0) > 0) {
+      this.rebuildAlbums();
+    }
   }
 
   /**
@@ -420,9 +537,15 @@ export class LibraryDatabase {
     }>;
     if (suspects.length === 0) return;
 
-    const updateWav = this.db.prepare('UPDATE tracks SET duration = ? WHERE id = ?');
-    const resetLocked = this.db.prepare('UPDATE tracks SET duration = 0 WHERE id = ?');
-    const resetUnlocked = this.db.prepare('UPDATE tracks SET duration = 0, modified_at = 0 WHERE id = ?');
+    const updateWav = this.db.prepare(
+      'UPDATE tracks SET duration = ?, duration_verified = 1, verified_size = size, verified_modtime = CAST(modified_at AS TEXT) WHERE id = ?',
+    );
+    const resetLocked = this.db.prepare(
+      'UPDATE tracks SET duration = NULL, duration_verified = 0, verified_size = NULL, verified_modtime = NULL WHERE id = ?',
+    );
+    const resetUnlocked = this.db.prepare(
+      'UPDATE tracks SET duration = NULL, duration_verified = 0, verified_size = NULL, verified_modtime = NULL, modified_at = 0 WHERE id = ?',
+    );
 
     this.db.exec('BEGIN');
     try {
@@ -514,6 +637,32 @@ export class LibraryDatabase {
     return `${ARTWORK_SCHEME}://art/${filename}`;
   }
 
+  /**
+   * Persists resolved cover art onto a track (and optionally its album/sibling tracks).
+   */
+  updateTrackArtwork(trackId: string, artworkPath: string, applyToAlbum = false): void {
+    const row = this.db.prepare('SELECT * FROM tracks WHERE id = ?').get(trackId) as unknown as TrackRow | undefined;
+    if (!row) return;
+    this.db.prepare('UPDATE tracks SET artwork_path = ? WHERE id = ?').run(artworkPath, trackId);
+
+    const albumKey = trackAlbumKey(row);
+    this.db
+      .prepare("UPDATE albums SET artwork_path = ? WHERE id = ? AND (artwork_path IS NULL OR artwork_path = '')")
+      .run(artworkPath, albumKey.id);
+
+    if (applyToAlbum && row.album?.trim()) {
+      this.db
+        .prepare(
+          `UPDATE tracks
+           SET artwork_path = ?
+           WHERE source = ?
+             AND lower(trim(COALESCE(NULLIF(album, ''), 'Unknown Album'))) = lower(trim(?))
+             AND (artwork_path IS NULL OR artwork_path = '')`,
+        )
+        .run(artworkPath, row.source, row.album);
+    }
+  }
+
   /** Replaces all indexed tracks for [source] inside a single transaction and rebuilds album groupings. */
   replaceSourceTracks(source: SourceId, tracks: SourceTrack[]): { removedCount: number } {
     this.db.exec('BEGIN');
@@ -583,12 +732,13 @@ export class LibraryDatabase {
     const stmt = this.db.prepare(`
       INSERT INTO tracks (
         id, title, artist, album, album_artist, track_number, disc_number, year,
-        duration, format, bitrate, sample_rate, bit_depth, artwork_path,
+        duration, duration_verified, verified_size, verified_modtime, md5_checksum,
+        format, bitrate, sample_rate, bit_depth, artwork_path,
         stream_url, source, source_path, size, modified_at,
         genre, label, copyright, isrc, upc, composer, release_type, explicit, comment,
         track_total, disc_total, lyrics, metadata_locked, tag_sync_status, custom_cover_path,
         remote_mod_time, remote_size
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.title ELSE excluded.title END,
         artist = CASE WHEN (tracks.metadata_locked = 1 OR tracks.tag_sync_status = 'pending') AND excluded.metadata_locked = 0 THEN tracks.artist ELSE excluded.artist END,
@@ -616,6 +766,10 @@ export class LibraryDatabase {
         remote_mod_time = COALESCE(excluded.remote_mod_time, tracks.remote_mod_time),
         remote_size = COALESCE(excluded.remote_size, tracks.remote_size),
         duration = excluded.duration,
+        duration_verified = excluded.duration_verified,
+        verified_size = excluded.verified_size,
+        verified_modtime = excluded.verified_modtime,
+        md5_checksum = excluded.md5_checksum,
         format = excluded.format,
         bitrate = excluded.bitrate,
         sample_rate = excluded.sample_rate,
@@ -628,6 +782,13 @@ export class LibraryDatabase {
     `);
 
     for (const t of tracks) {
+      const validDur =
+        typeof t.duration === 'number' && Number.isFinite(t.duration) && t.duration > 1 && t.duration < 7200
+          ? t.duration
+          : null;
+      const verified = validDur !== null ? (t.durationVerified === false ? 0 : 1) : 0;
+      const verSize = validDur !== null ? (t.verifiedSize ?? t.size ?? null) : null;
+      const verMod = validDur !== null ? (t.verifiedModtime ?? (t.modifiedAt ? String(t.modifiedAt) : null)) : null;
       stmt.run(
         t.id,
         t.title,
@@ -637,7 +798,11 @@ export class LibraryDatabase {
         t.trackNumber,
         t.discNumber,
         t.year,
-        t.duration,
+        validDur,
+        verified,
+        verSize,
+        verMod,
+        t.md5Checksum ?? null,
         t.format,
         t.bitrate,
         t.sampleRate,
@@ -687,7 +852,9 @@ export class LibraryDatabase {
   private rebuildAlbums(): void {
     this.db.exec('DELETE FROM albums');
     const rows = this.db
-      .prepare('SELECT * FROM tracks ORDER BY album_artist ASC, album ASC, disc_number ASC, track_number ASC, title ASC')
+      .prepare(
+        `SELECT * FROM tracks WHERE ${this.activeSourceClause} ORDER BY album_artist ASC, album ASC, disc_number ASC, track_number ASC, title ASC`,
+      )
       .all() as unknown as TrackRow[];
 
     const groups = new Map<string, SourceAlbum>();
@@ -696,7 +863,7 @@ export class LibraryDatabase {
       const existing = groups.get(id);
       if (existing) {
         existing.trackCount += 1;
-        existing.duration += row.duration;
+        existing.duration += row.duration ?? 0;
         if (!existing.artworkPath && row.artwork_path) existing.artworkPath = row.artwork_path;
         if (!existing.year && row.year) existing.year = row.year;
       } else {
@@ -707,7 +874,7 @@ export class LibraryDatabase {
           year: row.year,
           artworkPath: row.artwork_path,
           trackCount: 1,
-          duration: row.duration,
+          duration: row.duration ?? 0,
           source: row.source,
         });
       }
@@ -733,7 +900,9 @@ export class LibraryDatabase {
 
   getTracks(limit = 500, offset = 0): SourceTrack[] {
     const rows = this.db
-      .prepare('SELECT * FROM tracks ORDER BY artist ASC, album ASC, disc_number ASC, track_number ASC, title ASC LIMIT ? OFFSET ?')
+      .prepare(
+        `SELECT * FROM tracks WHERE ${this.activeSourceClause} ORDER BY artist ASC, album ASC, disc_number ASC, track_number ASC, title ASC LIMIT ? OFFSET ?`,
+      )
       .all(limit, offset) as unknown as TrackRow[];
     return rows.map(rowToTrack);
   }
@@ -744,15 +913,19 @@ export class LibraryDatabase {
   }
 
   getAlbums(): SourceAlbum[] {
-    const rows = this.db.prepare('SELECT * FROM albums ORDER BY title ASC, artist ASC').all() as unknown as AlbumRow[];
+    const rows = this.db
+      .prepare(`SELECT * FROM albums WHERE ${this.activeSourceClause} ORDER BY title ASC, artist ASC`)
+      .all() as unknown as AlbumRow[];
     return rows.map(rowToAlbum);
   }
 
   getAlbumDetail(albumId: string): AlbumDetail | null {
     const albumRow =
-      (this.db.prepare('SELECT * FROM albums WHERE id = ?').get(albumId) as unknown as AlbumRow | undefined) ??
       (this.db
-        .prepare('SELECT * FROM albums WHERE lower(trim(title)) = lower(trim(?)) LIMIT 1')
+        .prepare(`SELECT * FROM albums WHERE id = ? AND ${this.activeSourceClause}`)
+        .get(albumId) as unknown as AlbumRow | undefined) ??
+      (this.db
+        .prepare(`SELECT * FROM albums WHERE lower(trim(title)) = lower(trim(?)) AND ${this.activeSourceClause} LIMIT 1`)
         .get(albumId) as unknown as AlbumRow | undefined);
     if (!albumRow) return null;
     const album = rowToAlbum(albumRow);
@@ -772,8 +945,8 @@ export class LibraryDatabase {
   }
 
   getArtists(): SourceArtist[] {
-    const albumRows = this.db.prepare('SELECT * FROM albums').all() as unknown as AlbumRow[];
-    const trackRows = this.db.prepare('SELECT * FROM tracks').all() as unknown as TrackRow[];
+    const albumRows = this.db.prepare(`SELECT * FROM albums WHERE ${this.activeSourceClause}`).all() as unknown as AlbumRow[];
+    const trackRows = this.db.prepare(`SELECT * FROM tracks WHERE ${this.activeSourceClause}`).all() as unknown as TrackRow[];
 
     const byKey = new Map<string, { artist: SourceArtist; albumIds: Set<string> }>();
 
@@ -820,7 +993,7 @@ export class LibraryDatabase {
       const trackMatches = this.db
         .prepare(
           `SELECT * FROM tracks
-           WHERE lower(trim(album_artist)) = ? OR lower(trim(artist)) = ?
+           WHERE (${this.activeSourceClause}) AND (lower(trim(album_artist)) = ? OR lower(trim(artist)) = ?)
            ORDER BY album ASC, disc_number ASC, track_number ASC, title ASC`,
         )
         .all(needle, needle) as unknown as TrackRow[];
@@ -858,7 +1031,7 @@ export class LibraryDatabase {
     const tracks = this.db
       .prepare(
         `SELECT * FROM tracks
-         WHERE lower(trim(album_artist)) = lower(trim(?)) OR lower(trim(artist)) = lower(trim(?))
+         WHERE (${this.activeSourceClause}) AND (lower(trim(album_artist)) = lower(trim(?)) OR lower(trim(artist)) = lower(trim(?)))
          ORDER BY album ASC, disc_number ASC, track_number ASC, title ASC`,
       )
       .all(match.name, match.name) as unknown as TrackRow[];
@@ -878,9 +1051,11 @@ export class LibraryDatabase {
     const trackRows = this.db
       .prepare(
         `SELECT * FROM tracks
-         WHERE title LIKE ? COLLATE NOCASE
-            OR artist LIKE ? COLLATE NOCASE
-            OR album LIKE ? COLLATE NOCASE
+         WHERE (${this.activeSourceClause}) AND (
+           title LIKE ? COLLATE NOCASE
+           OR artist LIKE ? COLLATE NOCASE
+           OR album LIKE ? COLLATE NOCASE
+         )
          ORDER BY title ASC
          LIMIT 100`,
       )
@@ -889,8 +1064,10 @@ export class LibraryDatabase {
     const albumRows = this.db
       .prepare(
         `SELECT * FROM albums
-         WHERE title LIKE ? COLLATE NOCASE
-            OR artist LIKE ? COLLATE NOCASE
+         WHERE (${this.activeSourceClause}) AND (
+           title LIKE ? COLLATE NOCASE
+           OR artist LIKE ? COLLATE NOCASE
+         )
          ORDER BY title ASC
          LIMIT 50`,
       )
@@ -981,6 +1158,36 @@ export class LibraryDatabase {
       configJson: row.config_json,
       lastScannedAt: row.last_scanned_at,
     }));
+  }
+
+  /** Counts indexed tracks belonging to a specific source. */
+  countSourceTracks(source: SourceId): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS cnt FROM tracks WHERE source = ?').get(source) as
+      | { cnt: number }
+      | undefined;
+    return row?.cnt ?? 0;
+  }
+
+  /**
+   * Clears all scanned tracks for a specific source while preserving its source config,
+   * user playlists, play history, and all unrelated sources.
+   */
+  clearSourceTracks(source: SourceId): { removedTracks: number; removedIds: string[] } {
+    this.db.exec('BEGIN');
+    try {
+      const idRows = this.db.prepare('SELECT id FROM tracks WHERE source = ?').all(source) as unknown as Array<{
+        id: string;
+      }>;
+      const removedIds = idRows.map((r) => r.id);
+      const info = this.db.prepare('DELETE FROM tracks WHERE source = ?').run(source);
+      this.db.prepare('UPDATE sources SET last_scanned_at = NULL WHERE id = ?').run(source);
+      this.rebuildAlbums();
+      this.db.exec('COMMIT');
+      return { removedTracks: Number(info.changes ?? 0), removedIds };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   /** Removes a source config and all tracks/albums belonging to it. */
@@ -1351,6 +1558,7 @@ export class LibraryDatabase {
       .prepare(
         `SELECT t.* FROM recently_played rp
          JOIN tracks t ON t.id = rp.track_id
+         WHERE ${this.activeSourceClause}
          ORDER BY rp.played_at DESC
          LIMIT ?`,
       )
@@ -1499,11 +1707,23 @@ export class LibraryDatabase {
   }
 
   updateTrackDurationOnly(trackId: string, duration: number, bitrate?: number | null): boolean {
-    if (!Number.isFinite(duration) || duration <= 0) return false;
+    if (!Number.isFinite(duration) || duration <= 1 || duration >= 7200) return false;
     const info =
       bitrate !== undefined && bitrate !== null
-        ? this.db.prepare('UPDATE tracks SET duration = ?, bitrate = ? WHERE id = ?').run(duration, bitrate, trackId)
-        : this.db.prepare('UPDATE tracks SET duration = ? WHERE id = ?').run(duration, trackId);
+        ? this.db
+            .prepare(
+              `UPDATE tracks
+               SET duration = ?, bitrate = ?, duration_verified = 1, verified_size = size, verified_modtime = CAST(modified_at AS TEXT)
+               WHERE id = ?`,
+            )
+            .run(duration, bitrate, trackId)
+        : this.db
+            .prepare(
+              `UPDATE tracks
+               SET duration = ?, duration_verified = 1, verified_size = size, verified_modtime = CAST(modified_at AS TEXT)
+               WHERE id = ?`,
+            )
+            .run(duration, trackId);
     if (Number(info.changes ?? 0) > 0) {
       this.rebuildAlbums();
       return true;
@@ -1524,7 +1744,9 @@ export class LibraryDatabase {
       .all() as unknown as Array<{ track_id: string }>;
     const recentSet = new Set(recentRows.map((r) => r.track_id));
 
-    const allRows = this.db.prepare('SELECT * FROM tracks').all() as unknown as TrackRow[];
+    const allRows = this.db
+      .prepare(`SELECT * FROM tracks WHERE ${this.activeSourceClause}`)
+      .all() as unknown as TrackRow[];
     const available = allRows.filter((r) => !excludeSet.has(r.id));
     if (available.length === 0) return [];
 

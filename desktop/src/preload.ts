@@ -170,10 +170,22 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     remeasureDuration: (trackId: string) => ipcRenderer.invoke('bitchord-library:remeasure-duration', trackId),
     rebuildCache: () => ipcRenderer.invoke('bitchord-library:rebuild-cache'),
     cancelScan: () => ipcRenderer.invoke('bitchord-library:cancel-scan'),
+    clearSource: (sourceId: string) => ipcRenderer.invoke('bitchord-library:clear-source', sourceId),
     onScanProgress: (callback: (progress: unknown) => void) => {
       const handler = (_event: unknown, value: unknown) => callback(value);
       ipcRenderer.on('bitchord-library:scan-progress', handler);
       return () => ipcRenderer.removeListener('bitchord-library:scan-progress', handler);
+    },
+    onSourceCleared: (callback: (payload: { source: string; removedTracks: number; removedIds: string[] }) => void) => {
+      const handler = (_event: unknown, value: { source: string; removedTracks: number; removedIds: string[] }) =>
+        callback(value);
+      ipcRenderer.on('bitchord-library:source-cleared', handler);
+      return () => ipcRenderer.removeListener('bitchord-library:source-cleared', handler);
+    },
+    onDurationUpdated: (callback: (payload: { id: string; duration: number | null }) => void) => {
+      const handler = (_event: unknown, value: { id: string; duration: number | null }) => callback(value);
+      ipcRenderer.on('track:duration-updated', handler);
+      return () => ipcRenderer.removeListener('track:duration-updated', handler);
     },
   },
   audiometa: {
@@ -193,6 +205,18 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     addFolder: (folderPath?: string) => ipcRenderer.invoke('bitchord-local:add-folder', folderPath),
     removeFolder: (folderPath: string) => ipcRenderer.invoke('bitchord-local:remove-folder', folderPath),
     setConfig: (patch: unknown) => ipcRenderer.invoke('bitchord-local:set-config', patch),
+  },
+  gdrive: {
+    getStatus: () => ipcRenderer.invoke('bitchord-gdrive:get-status'),
+    saveCredentials: (clientId: string, clientSecret?: string) =>
+      ipcRenderer.invoke('bitchord-gdrive:save-credentials', clientId, clientSecret),
+    connect: (clientId?: string, clientSecret?: string) =>
+      ipcRenderer.invoke('bitchord-gdrive:connect', clientId, clientSecret),
+    disconnect: () => ipcRenderer.invoke('bitchord-gdrive:disconnect'),
+    listFolders: (parentId?: string) => ipcRenderer.invoke('bitchord-gdrive:list-folders', parentId),
+    getFolders: () => ipcRenderer.invoke('bitchord-gdrive:get-folders'),
+    setFolders: (folders: Array<{ id: string; name: string }>) =>
+      ipcRenderer.invoke('bitchord-gdrive:set-folders', folders),
   },
   rclone: {
     listSources: () => ipcRenderer.invoke('bitchord-rclone:list-sources'),

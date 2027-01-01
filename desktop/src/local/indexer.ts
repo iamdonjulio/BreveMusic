@@ -133,7 +133,7 @@ export async function parseLocalAudioFile(
   const duration = resolveTrackDurationSeconds(format, resolvedFormat, file.size, file.size);
 
   const bitrate =
-    file.size > 0 && duration > 0
+    file.size > 0 && duration && duration > 0
       ? Math.round((file.size * 8) / duration / 1000)
       : format?.bitrate && Number.isFinite(format.bitrate)
         ? Math.round(format.bitrate / 1000)
@@ -175,6 +175,9 @@ export async function parseLocalAudioFile(
     year: common?.year ?? fallback.year,
     isrc,
     duration,
+    durationVerified: duration !== null,
+    verifiedSize: duration !== null ? file.size : null,
+    verifiedModtime: duration !== null && file.modifiedAt ? String(file.modifiedAt) : null,
     format: resolvedFormat,
     bitrate,
     sampleRate: format?.sampleRate ?? null,
@@ -224,7 +227,12 @@ export async function scanLocalFolders({
     const existing = existingByPath.get(pathKey(file.fullPath));
     const modMatches = existing !== undefined && existing.modifiedAt === file.modifiedAt;
     const sizeMatches = existing !== undefined && (existing.size == null || existing.size === file.size);
-    if (!force && existing && modMatches && sizeMatches) {
+    const verifiedMatches =
+      existing !== undefined &&
+      Boolean(existing.durationVerified) &&
+      (existing.verifiedSize == null || existing.verifiedSize === file.size) &&
+      (existing.verifiedModtime == null || existing.verifiedModtime === String(file.modifiedAt));
+    if (!force && existing && modMatches && sizeMatches && verifiedMatches) {
       skippedTracks.push(existing);
     } else {
       toIndex.push({ file, existingId: existing?.id });

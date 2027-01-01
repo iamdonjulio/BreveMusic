@@ -347,6 +347,8 @@ export class YouTubeEngine {
         scheme === 'http:' ||
         scheme === 'https:' ||
         scheme === 'bitchord-local:' ||
+        scheme === 'bitchord-local-src:' ||
+        scheme === 'bitchord-gdrive-src:' ||
         scheme === 'file:' ||
         scheme === 'blob:';
 
@@ -367,7 +369,7 @@ export class YouTubeEngine {
       );
 
       assertCurrent();
-      if (wantExclusive) {
+      if (wantExclusive && scheme !== 'bitchord-gdrive-src:') {
         const res = localFilePath
           ? await startExclusiveForLocal(localFilePath, startSec, autoplay)
           : playableUrl

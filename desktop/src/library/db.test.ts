@@ -346,14 +346,55 @@ describe('LibraryDatabase (SQLite)', () => {
 
     const db2 = new LibraryDatabase(dbPath, artDir);
     try {
-      expect(db2.getTrackById('bad_flac')?.duration).toBe(0);
-      expect(db2.getTrackById('bad_flac_23m')?.duration).toBe(0);
-      expect(db2.getTrackById('bad_flac_null_size')?.duration).toBe(0);
-      expect(db2.getTrackById('bad_wav')?.duration).toBeCloseTo(40_000_000 / (44100 * 2 * 2), 1);
+      expect(db2.getTrackById('bad_flac')?.duration).toBeNull();
+      expect(db2.getTrackById('bad_flac_23m')?.duration).toBeNull();
+      expect(db2.getTrackById('bad_flac_null_size')?.duration).toBeNull();
+      expect(db2.getTrackById('bad_wav')?.duration).toBeNull();
       expect(db2.getTrackById('good_flac')?.duration).toBe(207);
+      expect(db2.getTrackById('good_flac')?.durationVerified).toBe(true);
+      expect(db2.getTrackById('bad_flac')?.durationVerified).toBe(false);
     } finally {
       db2.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('clears scanned tracks for one source while preserving other sources, playlists, history, and source config', () => {
+    const db = makeTempDb();
+    try {
+      db.saveSourceConfig({
+        id: 'rclone',
+        name: 'Cloud Music',
+        enabled: true,
+        configJson: JSON.stringify({ remote: 'myremote:Music', port: 8080 }),
+        lastScannedAt: 123456,
+      });
+      db.upsertTracks([
+        sampleTrack({ id: 'rcl_1', source: 'rclone', sourcePath: 'a/1.flac', album: 'Cloud Album' }),
+        sampleTrack({ id: 'rcl_2', source: 'rclone', sourcePath: 'a/2.flac', album: 'Cloud Album' }),
+        sampleTrack({ id: 'loc_1', source: 'local', sourcePath: 'C:/Music/1.flac', album: 'Local Album' }),
+      ]);
+      const playlist = db.createPlaylist('Favorites', ['rcl_1', 'loc_1']);
+      db.recordPlay('loc_1');
+
+      expect(db.countSourceTracks('rclone')).toBe(2);
+      expect(db.countSourceTracks('local')).toBe(1);
+
+      const cleared = db.clearSourceTracks('rclone');
+      expect(cleared.removedTracks).toBe(2);
+      expect(cleared.removedIds.sort()).toEqual(['rcl_1', 'rcl_2']);
+      expect(db.countSourceTracks('rclone')).toBe(0);
+      expect(db.countSourceTracks('local')).toBe(1);
+      expect(db.getTrackById('loc_1')).not.toBeNull();
+
+      // Preserves source config (only resets lastScannedAt), playlists, and play history
+      const srcCfg = db.getSourceConfig('rclone');
+      expect(srcCfg?.enabled).toBe(true);
+      expect(srcCfg?.lastScannedAt).toBeNull();
+      expect(db.getPlaylistDetail(playlist.id)?.tracks.map((t) => t.id)).toEqual(['loc_1']);
+      expect(db.getRecentlyPlayed(5).map((t) => t.id)).toEqual(['loc_1']);
+    } finally {
+      db.close();
     }
   });
 });

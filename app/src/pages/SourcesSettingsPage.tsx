@@ -1,4 +1,11 @@
-import type { ScanProgress, ScanResult, SourceId, WritebackQueueSummary } from '@bitchord/shared/sources';
+import {
+  ENABLE_CLOUD_WRITEBACK,
+  ENABLE_RCLONE_UI,
+  type ScanProgress,
+  type ScanResult,
+  type SourceId,
+  type WritebackQueueSummary,
+} from '@bitchord/shared/sources';
 import {
   ChevronDown,
   ChevronRight,
@@ -18,6 +25,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { PageHeader } from '@/components/PageHeader';
 import { desktop } from '@/desktop';
 import { queryClient } from '@/lib/queryClient';
@@ -43,6 +51,7 @@ type RcloneSourceEntry = {
   enabled: boolean;
   syncOnLaunch: boolean;
   lastScannedAt: number | null;
+  trackCount?: number;
   status: RcloneStatus;
 };
 
@@ -94,9 +103,30 @@ function draftsFromSources(sources: RcloneSourceEntry[]): Record<string, SourceD
 }
 
 export default function SourcesSettingsPage() {
+  // ---- Google Drive (Read-Only) state ----------------------------------------
+  const [gdriveClientId, setGdriveClientId] = useState('');
+  const [gdriveClientSecret, setGdriveClientSecret] = useState('');
+  const [gdriveHasSecret, setGdriveHasSecret] = useState(false);
+  const [gdriveConnected, setGdriveConnected] = useState(false);
+  const [gdriveEmail, setGdriveEmail] = useState<string | null>(null);
+  const [gdriveEncryptionAvailable, setGdriveEncryptionAvailable] = useState(true);
+  const [gdriveFolders, setGdriveFolders] = useState<Array<{ id: string; name: string }>>([]);
+  const [gdriveTrackCount, setGdriveTrackCount] = useState(0);
+  const [gdriveError, setGdriveError] = useState<string | null>(null);
+  const [gdriveGuideOpen, setGdriveGuideOpen] = useState(false);
+  const [gdriveEditingCredentials, setGdriveEditingCredentials] = useState(false);
+  const [gdrivePickerOpen, setGdrivePickerOpen] = useState(false);
+  const [gdriveBrowseStack, setGdriveBrowseStack] = useState<Array<{ id: string; name: string }>>([
+    { id: 'root', name: 'My Drive' },
+  ]);
+  const [gdriveBrowseItems, setGdriveBrowseItems] = useState<Array<{ id: string; name: string }>>([]);
+  const [gdriveBrowseLoading, setGdriveBrowseLoading] = useState(false);
+
   // ---- Local Folders state ------------------------------------------------------
   const [localFolders, setLocalFolders] = useState<LocalFolderEntry[]>([]);
   const [localSyncOnLaunch, setLocalSyncOnLaunch] = useState(false);
+  const [localTrackCount, setLocalTrackCount] = useState(0);
+  const [confirmClear, setConfirmClear] = useState<{ sourceId: SourceId; name: string; count: number } | null>(null);
 
   // ---- rclone Multi-Source state ------------------------------------------------
   const [rcloneSources, setRcloneSources] = useState<RcloneSourceEntry[]>([]);
@@ -139,16 +169,31 @@ export default function SourcesSettingsPage() {
     setDrafts(draftsFromSources(list));
   };
 
+  const refreshGdriveStatus = async () => {
+    const status = await desktop?.gdrive?.getStatus?.();
+    if (!status) return;
+    setGdriveClientId(status.clientId);
+    setGdriveHasSecret(status.hasClientSecret);
+    setGdriveConnected(status.connected);
+    setGdriveEmail(status.email);
+    setGdriveEncryptionAvailable(status.encryptionAvailable);
+    setGdriveFolders(status.folders);
+    setGdriveTrackCount(status.trackCount);
+  };
+
   useEffect(() => {
     const localApi = desktop?.local;
     const rcloneApi = desktop?.rclone;
     const libApi = desktop?.library;
+
+    void refreshGdriveStatus();
 
     if (localApi) {
       void localApi.getConfig().then((cfg) => {
         if (!cfg) return;
         setLocalFolders(cfg.folders);
         setLocalSyncOnLaunch(Boolean(cfg.syncOnLaunch));
+        setLocalTrackCount(cfg.trackCount ?? 0);
       });
     }
 
@@ -213,10 +258,91 @@ export default function SourcesSettingsPage() {
       if (res) {
         setResultsBySource((prev) => ({ ...prev, [sourceId]: res }));
       }
+      if (sourceId === 'local' && desktop?.local?.getConfig) {
+        const cfg = await desktop.local.getConfig();
+        if (cfg) setLocalTrackCount(cfg.trackCount ?? 0);
+      }
+      if (sourceId === 'gdrive') {
+        await refreshGdriveStatus();
+      }
       await queryClient.invalidateQueries({ queryKey: ['music'] });
     } finally {
       setScanningBySource((prev) => ({ ...prev, [sourceId]: false }));
     }
+  };
+
+  // ---- Google Drive handlers ----------------------------------------------------
+
+  const handleGdriveConnect = async () => {
+    if (!desktop?.gdrive || busyKey) return;
+    if (!gdriveClientId.trim()) {
+      const msg = 'Please enter your Google Client ID first';
+      setGdriveError(msg);
+      toast(msg);
+      return;
+    }
+    setGdriveError(null);
+    setBusyKey('gdrive-connect');
+    try {
+      const res = await desktop.gdrive.connect(gdriveClientId.trim(), gdriveClientSecret.trim() || undefined);
+      if (!res.ok) {
+        const msg = res.error || 'Could not sign in with Google';
+        setGdriveError(msg);
+        toast(msg);
+        return;
+      }
+      setGdriveConnected(true);
+      setGdriveEmail(res.email ?? null);
+      setGdriveClientSecret('');
+      await Promise.all([refreshGdriveStatus(), desktop.gdrive.listFolders('root')]);
+      toast(res.email ? `Connected as ${res.email}` : 'Connected to Google Drive');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setGdriveError(msg);
+      toast(msg);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleGdriveDisconnect = async () => {
+    if (!desktop?.gdrive || busyKey) return;
+    setBusyKey('gdrive-disconnect');
+    try {
+      await desktop.gdrive.disconnect();
+      await refreshGdriveStatus();
+      toast('Disconnected from Google Drive');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const openGdriveFolderPicker = async (parentId = 'root', resetStack = true) => {
+    if (!desktop?.gdrive) return;
+    setGdrivePickerOpen(true);
+    setGdriveBrowseLoading(true);
+    if (resetStack) {
+      setGdriveBrowseStack([{ id: 'root', name: 'My Drive' }]);
+    }
+    try {
+      const res = await desktop.gdrive.listFolders(parentId);
+      if (res.error) {
+        toast(res.error);
+        setGdriveBrowseItems([]);
+      } else {
+        setGdriveBrowseItems(res.folders);
+      }
+    } finally {
+      setGdriveBrowseLoading(false);
+    }
+  };
+
+  const toggleGdriveFolder = async (folder: { id: string; name: string }) => {
+    if (!desktop?.gdrive) return;
+    const exists = gdriveFolders.some((f) => f.id === folder.id);
+    const next = exists ? gdriveFolders.filter((f) => f.id !== folder.id) : [...gdriveFolders, folder];
+    const saved = await desktop.gdrive.setFolders(next);
+    setGdriveFolders(saved);
   };
 
   // ---- Local Folders handlers ---------------------------------------------------
@@ -421,13 +547,354 @@ export default function SourcesSettingsPage() {
   );
   const localProgress = progressBySource.local;
   const localResult = resultsBySource.local;
+  const gdriveScanning = Boolean(
+    scanningBySource.gdrive ||
+      progressBySource.gdrive?.phase === 'listing' ||
+      progressBySource.gdrive?.phase === 'indexing',
+  );
+  const gdriveProgress = progressBySource.gdrive;
+  const gdriveResult = resultsBySource.gdrive;
 
   return (
     <div className={settingsUi.centered}>
       <PageHeader title="Sources" back fallback="/settings" />
       <div className={`${settingsUi.body} pb-32`}>
+        {/* ---- Google Drive (Read-Only) Section ---- */}
+        <h2 className={settingsUi.sectionHeaderFirst}>Google Drive (Read-Only)</h2>
+        <p className="mx-4 mb-2 type-caption-1 text-secondary">
+          Stream your music directly from Google Drive. Breve will never edit, move, or delete your files on Drive.
+        </p>
+        <section className={settingsUi.group}>
+          <div className="flex flex-col gap-3 px-4 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <Cloud size={18} className={gdriveConnected ? 'text-emerald-400' : 'text-secondary'} />
+                <div>
+                  <div className="type-body text-primary">Connect with your Google account</div>
+                  <div className={settingsUi.rowDetail}>
+                    {gdriveConnected
+                      ? gdriveEmail
+                        ? `Connected as ${gdriveEmail}`
+                        : 'Connected to Google Drive'
+                      : 'Sign in with your own Google Cloud Client ID to stream your Drive music folders.'}
+                  </div>
+                </div>
+              </div>
+              {gdriveConnected && (
+                <button
+                  type="button"
+                  className={settingsUi.secondaryButton}
+                  disabled={busyKey !== null}
+                  onClick={() => void handleGdriveDisconnect()}
+                >
+                  Disconnect
+                </button>
+              )}
+            </div>
+
+            {!gdriveEncryptionAvailable && (
+              <div className="rounded-lg border border-amber-400/25 bg-amber-400/10 px-3 py-2 type-caption-1 text-amber-200">
+                Your computer&apos;s secure keychain is unavailable, so your Google login can&apos;t be encrypted on disk.
+              </div>
+            )}
+
+            {gdriveConnected && !gdriveEditingCredentials ? (
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-white/[0.04] px-3 py-2">
+                <span className="type-caption-1 text-secondary">Credentials saved</span>
+                <button
+                  type="button"
+                  className={settingsUi.inlineButton}
+                  onClick={() => setGdriveEditingCredentials(true)}
+                >
+                  Edit
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <label className="flex flex-col gap-1">
+                  <span className="type-caption-1 text-secondary">Google Client ID</span>
+                  <input
+                    className={settingsUi.inputWide}
+                    placeholder="1234567890-abc….apps.googleusercontent.com"
+                    value={gdriveClientId}
+                    onChange={(e) => setGdriveClientId(e.currentTarget.value)}
+                    onBlur={() => {
+                      if (gdriveClientId.trim()) {
+                        void desktop?.gdrive?.saveCredentials?.(gdriveClientId.trim(), gdriveClientSecret.trim() || undefined);
+                      }
+                    }}
+                  />
+                  <span className="type-caption text-white/55">
+                    Paste the Client ID from your personal Google Cloud project (Desktop app type).
+                  </span>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="type-caption-1 text-secondary">Client Secret (optional)</span>
+                  <input
+                    type="password"
+                    className={settingsUi.inputWide}
+                    placeholder={gdriveHasSecret ? '•••••••••••••••• (saved)' : 'Optional'}
+                    value={gdriveClientSecret}
+                    onChange={(e) => setGdriveClientSecret(e.currentTarget.value)}
+                  />
+                  <span className="type-caption text-white/55">
+                    Only needed if Google gave you one when creating your Client ID. Stored securely on your computer only.
+                  </span>
+                </label>
+                {gdriveConnected && (
+                  <div className="sm:col-span-2 flex justify-end">
+                    <button
+                      type="button"
+                      className={settingsUi.secondaryButton}
+                      onClick={() => {
+                        if (gdriveClientId.trim()) {
+                          void desktop?.gdrive?.saveCredentials?.(
+                            gdriveClientId.trim(),
+                            gdriveClientSecret.trim() || undefined,
+                          );
+                        }
+                        setGdriveEditingCredentials(false);
+                      }}
+                    >
+                      Done
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 type-caption-1 text-secondary hover:text-primary"
+                onClick={() => setGdriveGuideOpen((v) => !v)}
+              >
+                {gdriveGuideOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <span>How to get a Client ID (2-minute setup)</span>
+              </button>
+
+              {!gdriveConnected && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {gdriveError && (
+                    <span className="type-caption-1 text-red-400" role="alert">
+                      {gdriveError}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className={settingsUi.primaryButton}
+                    disabled={busyKey !== null || !gdriveClientId.trim()}
+                    onClick={() => void handleGdriveConnect()}
+                  >
+                    {busyKey === 'gdrive-connect' ? 'Signing in…' : 'Sign in with Google'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {gdriveGuideOpen && (
+              <ol className="list-decimal space-y-1.5 rounded-xl bg-white/[0.04] px-6 py-3 type-caption-1 text-secondary">
+                <li>Go to Google Cloud Console and create a new project.</li>
+                <li>
+                  Enable the <strong className="text-primary">Google Drive API</strong>.
+                </li>
+                <li>
+                  Go to <strong className="text-primary">OAuth consent screen</strong> → choose{' '}
+                  <strong className="text-primary">External</strong> → add your email.
+                </li>
+                <li>
+                  <strong className="text-primary">Important to stay signed in:</strong> Publish the app status to{' '}
+                  <strong className="text-primary">&ldquo;In production&rdquo;</strong> (no verification needed for personal
+                  use). If you leave it in &ldquo;Testing&rdquo; mode, Google will sign you out every 7 days.
+                </li>
+                <li>
+                  Go to <strong className="text-primary">Credentials</strong> →{' '}
+                  <strong className="text-primary">Create Credentials</strong> →{' '}
+                  <strong className="text-primary">OAuth client ID</strong> → choose{' '}
+                  <strong className="text-primary">Desktop app</strong> → copy the Client ID (and Client Secret, if shown).
+                </li>
+              </ol>
+            )}
+          </div>
+
+          {gdriveConnected && (
+            <>
+              <div className="border-t border-white/10 px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="type-body text-primary">Music folders on Drive</div>
+                    <div className={settingsUi.rowDetail}>
+                      {gdriveFolders.length === 0
+                        ? 'Choose one or more folders on Google Drive to scan for music.'
+                        : `${gdriveFolders.length} folder${gdriveFolders.length === 1 ? '' : 's'} selected`}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={settingsUi.secondaryButton}
+                    onClick={() => void openGdriveFolderPicker('root', true)}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <FolderOpen size={14} />
+                      Choose music folders
+                    </span>
+                  </button>
+                </div>
+
+                {gdriveFolders.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    {gdriveFolders.map((folder) => (
+                      <span
+                        key={folder.id}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 py-1 type-caption-1 text-primary"
+                      >
+                        <Folder size={13} className="text-secondary" />
+                        <span>{folder.name}</span>
+                        <button
+                          type="button"
+                          className="ml-0.5 text-secondary hover:text-primary"
+                          title={`Remove ${folder.name}`}
+                          onClick={() => void toggleGdriveFolder(folder)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {gdrivePickerOpen && (
+                  <div className="mt-3 rounded-xl border border-white/10 bg-black/30 p-3">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1 type-caption-1 text-secondary">
+                        {gdriveBrowseStack.map((crumb, idx) => (
+                          <span key={crumb.id} className="inline-flex items-center gap-1">
+                            {idx > 0 && <span>/</span>}
+                            <button
+                              type="button"
+                              className="hover:text-primary"
+                              onClick={() => {
+                                const nextStack = gdriveBrowseStack.slice(0, idx + 1);
+                                setGdriveBrowseStack(nextStack);
+                                void openGdriveFolderPicker(crumb.id, false);
+                              }}
+                            >
+                              {crumb.name}
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {gdriveBrowseStack.length > 1 && (() => {
+                          const currentFolder = gdriveBrowseStack[gdriveBrowseStack.length - 1]!;
+                          const currentSelected = gdriveFolders.some((f) => f.id === currentFolder.id);
+                          return (
+                            <button
+                              type="button"
+                              className={currentSelected ? settingsUi.primaryButton : settingsUi.secondaryButton}
+                              onClick={() => void toggleGdriveFolder(currentFolder)}
+                            >
+                              {currentSelected ? 'Selected' : 'Select this folder'}
+                            </button>
+                          );
+                        })()}
+                        <button
+                          type="button"
+                          className={settingsUi.inlineButton}
+                          onClick={() => setGdrivePickerOpen(false)}
+                        >
+                          Done
+                        </button>
+                      </div>
+                    </div>
+
+                    {gdriveBrowseLoading ? (
+                      <div className="py-3 type-caption-1 text-secondary">Loading folders…</div>
+                    ) : gdriveBrowseItems.length === 0 ? (
+                      <div className="py-3 type-caption-1 text-secondary">No subfolders here.</div>
+                    ) : (
+                      <div className="max-h-52 space-y-1 overflow-y-auto pr-1 [scrollbar-width:thin]">
+                        {gdriveBrowseItems.map((folder) => {
+                          const selected = gdriveFolders.some((f) => f.id === folder.id);
+                          return (
+                            <div
+                              key={folder.id}
+                              className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-white/[0.06]"
+                            >
+                              <button
+                                type="button"
+                                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                onClick={() => {
+                                  setGdriveBrowseStack((prev) => [...prev, folder]);
+                                  void openGdriveFolderPicker(folder.id, false);
+                                }}
+                              >
+                                <Folder size={15} className="shrink-0 text-secondary" />
+                                <span className="truncate type-body text-primary">{folder.name}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className={selected ? settingsUi.primaryButton : settingsUi.secondaryButton}
+                                onClick={() => void toggleGdriveFolder(folder)}
+                              >
+                                {selected ? 'Selected' : 'Select'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 px-4 py-3">
+                <span className="type-caption-1 text-secondary">
+                  {gdriveScanning && gdriveProgress
+                    ? formatProgressText(gdriveProgress)
+                    : gdriveResult
+                      ? formatScanSummary(gdriveResult)
+                      : gdriveTrackCount > 0
+                        ? `${gdriveTrackCount} scanned track${gdriveTrackCount === 1 ? '' : 's'} in library`
+                        : 'Select at least one folder and click Scan now.'}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className={settingsUi.secondaryButton}
+                    disabled={busyKey !== null || gdriveScanning || gdriveTrackCount === 0}
+                    title="Clear scanned Google Drive tracks from Breve without touching files on Drive"
+                    onClick={() =>
+                      setConfirmClear({ sourceId: 'gdrive', name: 'Google Drive', count: gdriveTrackCount })
+                    }
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Trash2 size={14} />
+                      Clear scanned list
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={
+                      gdriveFolders.length === 0 ? `${settingsUi.secondaryButton} opacity-45` : settingsUi.primaryButton
+                    }
+                    disabled={busyKey !== null || gdriveScanning || gdriveFolders.length === 0}
+                    onClick={() => void runScan('gdrive', false)}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <RefreshCw size={14} className={gdriveScanning ? 'animate-spin' : ''} />
+                      {gdriveScanning ? 'Scanning…' : gdriveTrackCount > 0 ? 'Refresh library' : 'Scan now'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </section>
+
         {/* ---- Local Folders Section ---- */}
-        <h2 className={settingsUi.sectionHeaderFirst}>Local Folders</h2>
+        <h2 className={settingsUi.sectionHeader}>Local Folders</h2>
         <section className={settingsUi.group}>
           <Toggle
             label="Sync on launch"
@@ -500,6 +967,20 @@ export default function SourcesSettingsPage() {
               </button>
               <button
                 type="button"
+                className={settingsUi.secondaryButton}
+                disabled={busyKey !== null || localScanning || localTrackCount === 0}
+                title="Remove scanned tracks from Breve's library without deleting files on disk"
+                onClick={() =>
+                  setConfirmClear({ sourceId: 'local', name: 'Local Folders', count: localTrackCount })
+                }
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Trash2 size={14} />
+                  Clear list
+                </span>
+              </button>
+              <button
+                type="button"
                 className={localFolders.length === 0 ? `${settingsUi.secondaryButton} opacity-45` : settingsUi.primaryButton}
                 disabled={busyKey !== null || localScanning || localFolders.length === 0}
                 onClick={() => void runScan('local', false)}
@@ -514,24 +995,26 @@ export default function SourcesSettingsPage() {
         </section>
 
         {/* ---- Multiple rclone Sources Section ---- */}
-        <div className="mx-4 mt-8 mb-2 flex items-center justify-between gap-2">
-          <h2 className="type-subhead-emphasized uppercase text-secondary tracking-[0.12em] opacity-80">
-            rclone Zero-Mount Sources
-          </h2>
-          <button
-            type="button"
-            className={settingsUi.inlineButton}
-            disabled={busyKey !== null}
-            onClick={() => setAddingRclone((v) => !v)}
-          >
-            <span className="inline-flex items-center gap-1">
-              <Plus size={13} />
-              Add rclone Source
-            </span>
-          </button>
-        </div>
+        {ENABLE_RCLONE_UI && (
+          <>
+            <div className="mx-4 mt-8 mb-2 flex items-center justify-between gap-2">
+              <h2 className="type-subhead-emphasized uppercase text-secondary tracking-[0.12em] opacity-80">
+                rclone Zero-Mount Sources
+              </h2>
+              <button
+                type="button"
+                className={settingsUi.inlineButton}
+                disabled={busyKey !== null}
+                onClick={() => setAddingRclone((v) => !v)}
+              >
+                <span className="inline-flex items-center gap-1">
+                  <Plus size={13} />
+                  Add rclone Source
+                </span>
+              </button>
+            </div>
 
-        <section className={settingsUi.group}>
+            <section className={settingsUi.group}>
           {/* Shared binary & config defaults */}
           <button
             type="button"
@@ -884,6 +1367,24 @@ export default function SourcesSettingsPage() {
                           <button
                             type="button"
                             className={settingsUi.secondaryButton}
+                            disabled={busyKey !== null || isScanning || (src.trackCount ?? 0) === 0}
+                            title="Remove scanned tracks for this source from Breve's library without deleting remote files"
+                            onClick={() =>
+                              setConfirmClear({
+                                sourceId: src.id as SourceId,
+                                name: src.name,
+                                count: src.trackCount ?? 0,
+                              })
+                            }
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <Trash2 size={14} />
+                              Clear list
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className={settingsUi.secondaryButton}
                             disabled={busyKey !== null || isScanning}
                             title="Re-check all files from scratch"
                             onClick={() => void handleScanRclone(src, true)}
@@ -913,7 +1414,9 @@ export default function SourcesSettingsPage() {
               );
             })
           )}
-        </section>
+            </section>
+          </>
+        )}
 
         {/* ---- Downloads Folder ---- */}
         <h2 className={settingsUi.sectionHeader}>Offline Downloads</h2>
@@ -948,7 +1451,7 @@ export default function SourcesSettingsPage() {
         </section>
 
         {/* ---- Cloud Tag Sync ---- */}
-        {writeback && (writeback.pending + writeback.inProgress + writeback.failed + writeback.conflict > 0 || writeback.synced > 0) && (
+        {ENABLE_CLOUD_WRITEBACK && writeback && (writeback.pending + writeback.inProgress + writeback.failed + writeback.conflict > 0 || writeback.synced > 0) && (
           <>
             <h2 className={settingsUi.sectionHeader}>Cloud Tag Sync</h2>
             <section className={settingsUi.group}>
@@ -1201,6 +1704,52 @@ export default function SourcesSettingsPage() {
           )}
         </section>
       </div>
+      {confirmClear && (
+        <ConfirmDialog
+          title="Clear scanned tracks?"
+          confirmLabel="Clear list"
+          onCancel={() => setConfirmClear(null)}
+          onConfirm={() => {
+            const target = confirmClear;
+            setConfirmClear(null);
+            void (async () => {
+              setBusyKey(`clear:${target.sourceId}`);
+              try {
+                const res = await desktop?.library?.clearSource?.(target.sourceId);
+                if (target.sourceId === 'local') {
+                  const cfg = await desktop?.local?.getConfig?.();
+                  if (cfg) setLocalTrackCount(cfg.trackCount ?? 0);
+                } else if (target.sourceId === 'gdrive') {
+                  await refreshGdriveStatus();
+                } else {
+                  await refreshRcloneList();
+                }
+                void queryClient.invalidateQueries({ queryKey: ['music'] });
+                toast(
+                  `Cleared ${res?.removedTracks ?? target.count} scanned track${(res?.removedTracks ?? target.count) === 1 ? '' : 's'} from ${target.name}`,
+                );
+              } catch (err) {
+                toast(err instanceof Error ? err.message : 'Failed to clear scanned tracks');
+              } finally {
+                setBusyKey(null);
+              }
+            })();
+          }}
+        >
+          {confirmClear.sourceId === 'gdrive' ? (
+            <>
+              Clear all scanned Google Drive tracks from Breve&apos;s library? Your files on Google Drive and your
+              playlists will not be touched.
+            </>
+          ) : (
+            <>
+              Remove {confirmClear.count} scanned track{confirmClear.count === 1 ? '' : 's'} from &ldquo;
+              {confirmClear.name}&rdquo; in your Breve library? Your actual files on disk and in cloud storage will not
+              be deleted, and your playlists and play history will be kept.
+            </>
+          )}
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

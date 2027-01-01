@@ -1,13 +1,18 @@
-/** Supported media sources (`local`, `jellyfin`, legacy `'rclone'`, or named `'rcl_<id>'` sources). */
+/** Feature flags for optional legacy/experimental capabilities. */
+export const ENABLE_RCLONE_UI = false;
+export const ENABLE_CLOUD_WRITEBACK = false;
+export const ENABLE_METADATA_EDITING = false;
+
+/** Supported media sources (`local`, `gdrive`, `jellyfin`, legacy `'rclone'`, or named `'rcl_<id>'` sources). */
 export type RcloneSourceId = `rcl_${string}`;
-export type SourceId = 'local' | 'rclone' | 'jellyfin' | RcloneSourceId;
+export type SourceId = 'local' | 'gdrive' | 'rclone' | 'jellyfin' | RcloneSourceId;
 
 export function isRcloneSourceId(id: string): id is 'rclone' | RcloneSourceId {
   return id === 'rclone' || id.startsWith('rcl_');
 }
 
 export function isValidSourceId(id: string): id is SourceId {
-  return id === 'local' || id === 'jellyfin' || isRcloneSourceId(id);
+  return id === 'local' || id === 'gdrive' || id === 'jellyfin' || isRcloneSourceId(id);
 }
 
 /**
@@ -22,8 +27,14 @@ export interface SourceTrack {
   trackNumber: number | null;
   discNumber: number | null;
   year: number | null;
-  /** Track duration in seconds. */
-  duration: number;
+  /** Track duration in seconds (null when unverified/unavailable). */
+  duration: number | null;
+  /** Whether duration was verified by music-metadata within valid bounds. */
+  durationVerified?: boolean;
+  /** File size in bytes when duration was verified. */
+  verifiedSize?: number | null;
+  /** File modtime string when duration was verified. */
+  verifiedModtime?: string | null;
   /** Container/codec label, e.g. 'FLAC', 'WAV', 'ALAC', 'MP3', 'AAC'. */
   format: string;
   /** Bitrate in kbps when known. */
@@ -41,6 +52,8 @@ export interface SourceTrack {
   sourcePath: string;
   /** File size in bytes when known (used for incremental sync diffing). */
   size?: number | null;
+  /** MD5 checksum when provided by cloud sources (e.g. Google Drive). */
+  md5Checksum?: string | null;
   /** Last modified timestamp (epoch ms). */
   modifiedAt: number;
   genre?: string | null;

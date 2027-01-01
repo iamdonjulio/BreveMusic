@@ -12,24 +12,9 @@ import { EmptyState, LoadError, LoadMoreError, NeedsExtension } from '@/componen
 import { TrackList } from '@/components/music/TrackList';
 import { isLibrarySection, LIBRARY_SECTIONS } from '@/data/music/library';
 import { useLibrary, useYouTubeReady } from '@/data/music/queries';
-import type { Track } from '@/data/music/types';
 import { PlainSkeleton } from '@/skeletons/PageSkeletons';
 import { toast } from '@/state/toast';
 import { seeAllGrid, seeAllTracks } from './pageStyles';
-
-function isBrokenOrUntagged(t: Track): boolean {
-  const albumName = t.album?.name?.trim() ?? '';
-  const artistName = t.artists[0]?.name?.trim() ?? '';
-  return (
-    !albumName ||
-    /^(unknown album|unknown)$/i.test(albumName) ||
-    !artistName ||
-    /^(unknown artist|unknown)$/i.test(artistName) ||
-    !t.thumbnail ||
-    !t.durationSec ||
-    t.durationSec < 55
-  );
-}
 
 /** Asks for the next page when [target] scrolls into view. */
 function useLoadMore(onVisible: (() => void) | null) {
@@ -51,7 +36,6 @@ export default function LibraryPage() {
   const section = useParams().section ?? '';
   const { missing } = useYouTubeReady();
   const library = useLibrary(isLibrarySection(section) ? section : 'playlists');
-  const [filterMissing, setFilterMissing] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [fixingDuration, setFixingDuration] = useState(false);
@@ -71,12 +55,7 @@ export default function LibraryPage() {
 
   const grid = library.data?.pages.flatMap((page) => page.data.grid) ?? [];
   const tracks = library.data?.pages.flatMap((page) => page.data.tracks) ?? [];
-
-  const brokenTracks = useMemo(
-    () => (section === 'songs' ? tracks.filter(isBrokenOrUntagged) : []),
-    [section, tracks],
-  );
-  const visibleTracks = section === 'songs' && filterMissing ? brokenTracks : tracks;
+  const visibleTracks = tracks;
   const selectedTracks = useMemo(
     () => visibleTracks.filter((t) => selectedIds.has(t.videoId)),
     [visibleTracks, selectedIds],
@@ -152,28 +131,7 @@ export default function LibraryPage() {
         </div>
       )}
       {section === 'songs' && tracks.length > 0 && (
-        <div className="mx-(--body-gutter) mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setFilterMissing(false)}
-              className={`inline-flex h-8 items-center rounded-full px-3 type-callout transition-colors ${
-                !filterMissing ? 'bg-white text-black font-semibold' : 'bg-quinary text-secondary hover:bg-quaternary hover:text-primary'
-              }`}
-            >
-              All ({tracks.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterMissing(true)}
-              className={`inline-flex h-8 items-center rounded-full px-3 type-callout transition-colors ${
-                filterMissing ? 'bg-white text-black font-semibold' : 'bg-quinary text-secondary hover:bg-quaternary hover:text-primary'
-              }`}
-              title="Songs missing album, artist, cover art, or valid length"
-            >
-              Missing Info ({brokenTracks.length})
-            </button>
-          </div>
+        <div className="mx-(--body-gutter) mb-3 flex flex-wrap items-center justify-end gap-2">
           <div className="flex flex-wrap items-center gap-2">
             {selectMode && (
               <>
@@ -246,9 +204,7 @@ export default function LibraryPage() {
           </div>
         </div>
       )}
-      {!grid.length && !visibleTracks.length && (
-        <EmptyState title={filterMissing ? 'All songs look complete' : 'Nothing here yet'} />
-      )}
+      {!grid.length && !visibleTracks.length && <EmptyState title="Nothing here yet" />}
       {grid.length > 0 && (
         <ul className={seeAllGrid} data-wide={grid.every((i) => i.wide) || undefined}>
           {grid.map((item, i) => (
