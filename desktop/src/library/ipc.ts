@@ -23,7 +23,12 @@ import {
 } from '../gdrive/auth';
 import { ensureGdriveTrackArtwork, gdriveAlbumLazyArtworkUrl } from '../gdrive/artwork';
 import { listDriveSubfolders, loadGdriveFolders, saveGdriveFolders } from '../gdrive/indexer';
-import { GDRIVE_SRC_SCHEME, gdriveStreamUrl, handleGdriveSourceRequest } from '../gdrive/protocol';
+import {
+  GDRIVE_SRC_SCHEME,
+  gdriveStreamUrl,
+  handleGdriveSourceRequest,
+  setActiveGdriveStreamTrack,
+} from '../gdrive/protocol';
 import { addLocalFolder, loadLocalConfig, removeLocalFolder, saveLocalConfig } from '../local/config';
 import { LOCAL_SRC_SCHEME, localStreamUrl } from '../local/indexer';
 import { handleLocalSourceRequest } from '../local/protocol';
@@ -611,10 +616,12 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
       return { url: localStreamUrl(trackId), isLocal: true, localPath: downloadedPath };
     }
     if (track.source === 'local') {
+      setActiveGdriveStreamTrack(null);
       console.log(`[${new Date().toISOString()}] [stream] start track=${trackId} mode=local ms=${Date.now() - t0}`);
       return { url: localStreamUrl(trackId), isLocal: true, localPath: track.sourcePath };
     }
     if (track.source === 'gdrive') {
+      setActiveGdriveStreamTrack(trackId);
       if (!track.artworkPath) {
         void ensureGdriveTrackArtwork(trackId, db).catch(() => {});
       }
@@ -623,6 +630,7 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
       );
       return { url: gdriveStreamUrl(trackId), isLocal: false, localPath: null };
     }
+    setActiveGdriveStreamTrack(null);
     const live = await resolveLiveRcloneStreamUrl(track);
     if (!live.url) {
       console.warn(
@@ -1053,9 +1061,9 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
 
   // ---- Direct Google Drive (BYOK) IPC ----------------------------------------
 
-  ipcMain.handle('bitchord-gdrive:get-status', (event) => {
+  ipcMain.handle('bitchord-gdrive:get-status', async (event) => {
     if (!fromPage(event)) return null;
-    const status = getGdriveAuthStatus(db);
+    const status = await getGdriveAuthStatus(db);
     return {
       ...status,
       folders: loadGdriveFolders(db),
@@ -1063,16 +1071,16 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     };
   });
 
-  ipcMain.handle('bitchord-gdrive:save-credentials', (event, clientId: unknown, clientSecret: unknown) => {
+  ipcMain.handle('bitchord-gdrive:save-credentials', async (event, clientId: unknown, clientSecret: unknown) => {
     if (!fromPage(event) || typeof clientId !== 'string') return { ok: false, error: 'Invalid Client ID' };
-    saveGdriveClientCredentials(db, clientId, typeof clientSecret === 'string' ? clientSecret : '');
+    await saveGdriveClientCredentials(db, clientId, typeof clientSecret === 'string' ? clientSecret : '');
     return { ok: true };
   });
 
   ipcMain.handle('bitchord-gdrive:connect', async (event, clientId?: unknown, clientSecret?: unknown) => {
     if (!fromPage(event)) return { ok: false, connected: false, error: 'Unauthorized caller' };
     try {
-      const existing = getGdriveAuthStatus(db);
+      const existing = await getGdriveAuthStatus(db);
       const idToUse = typeof clientId === 'string' && clientId.trim() ? clientId.trim() : existing.clientId;
       const secretToUse = typeof clientSecret === 'string' ? clientSecret : undefined;
       const status = await startGoogleDriveAuth(db, idToUse, secretToUse);
@@ -1089,9 +1097,9 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
     }
   });
 
-  ipcMain.handle('bitchord-gdrive:disconnect', (event) => {
+  ipcMain.handle('bitchord-gdrive:disconnect', async (event) => {
     if (!fromPage(event)) return { ok: false };
-    disconnectGoogleDrive(db);
+    await disconnectGoogleDrive(db);
     return { ok: true };
   });
 

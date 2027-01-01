@@ -35,9 +35,15 @@ function base64Url(buf: Buffer): string {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-function isSafeStorageReady(): boolean {
+async function isSafeStorageReady(): Promise<boolean> {
   try {
-    return safeStorage.isEncryptionAvailable();
+    if (typeof safeStorage?.isAsyncEncryptionAvailable === 'function') {
+      return await safeStorage.isAsyncEncryptionAvailable();
+    }
+    if (typeof safeStorage?.isEncryptionAvailable === 'function') {
+      return safeStorage.isEncryptionAvailable();
+    }
+    return false;
   } catch {
     return false;
   }
@@ -52,10 +58,15 @@ function saveStored(db: LibraryDatabase, next: StoredGdriveAuth): void {
   db.setSetting(GDRIVE_AUTH_KEY, next);
 }
 
-function readRefreshToken(stored: StoredGdriveAuth): string | null {
-  if (stored.encryptedRefreshToken && isSafeStorageReady()) {
+async function readRefreshToken(stored: StoredGdriveAuth): Promise<string | null> {
+  if (stored.encryptedRefreshToken && (await isSafeStorageReady())) {
     try {
-      return safeStorage.decryptString(Buffer.from(stored.encryptedRefreshToken, 'base64'));
+      const buf = Buffer.from(stored.encryptedRefreshToken, 'base64');
+      if (typeof safeStorage?.decryptStringAsync === 'function') {
+        const res = await safeStorage.decryptStringAsync(buf);
+        return res.result;
+      }
+      return safeStorage.decryptString(buf);
     } catch (err) {
       logWarn('gdrive-auth', `Failed to decrypt saved Google Drive token: ${String(err)}`);
     }
@@ -63,31 +74,34 @@ function readRefreshToken(stored: StoredGdriveAuth): string | null {
   return stored.plainRefreshToken || null;
 }
 
-function writeRefreshToken(stored: StoredGdriveAuth, refreshToken: string): StoredGdriveAuth {
-  if (isSafeStorageReady()) {
-    const encrypted = safeStorage.encryptString(refreshToken).toString('base64');
-    return { ...stored, encryptedRefreshToken: encrypted, plainRefreshToken: undefined };
+async function writeRefreshToken(stored: StoredGdriveAuth, refreshToken: string): Promise<StoredGdriveAuth> {
+  if (await isSafeStorageReady()) {
+    const encryptedBuf =
+      typeof safeStorage?.encryptStringAsync === 'function'
+        ? await safeStorage.encryptStringAsync(refreshToken)
+        : safeStorage.encryptString(refreshToken);
+    return { ...stored, encryptedRefreshToken: encryptedBuf.toString('base64'), plainRefreshToken: undefined };
   }
   return { ...stored, encryptedRefreshToken: undefined, plainRefreshToken: refreshToken };
 }
 
-export function getGdriveAuthStatus(db: LibraryDatabase): GdriveAuthStatus {
+export async function getGdriveAuthStatus(db: LibraryDatabase): Promise<GdriveAuthStatus> {
   const stored = loadStored(db);
-  const refresh = readRefreshToken(stored);
+  const refresh = await readRefreshToken(stored);
   return {
     connected: Boolean(stored.clientId && refresh),
     clientId: stored.clientId || '',
     hasClientSecret: Boolean(stored.clientSecret),
     email: stored.email ?? null,
-    encryptionAvailable: isSafeStorageReady(),
+    encryptionAvailable: await isSafeStorageReady(),
   };
 }
 
-export function saveGdriveClientCredentials(
+export async function saveGdriveClientCredentials(
   db: LibraryDatabase,
   clientId: string,
   clientSecret?: string,
-): GdriveAuthStatus {
+): Promise<GdriveAuthStatus> {
   const stored = loadStored(db);
   const next: StoredGdriveAuth = {
     ...stored,
@@ -98,7 +112,7 @@ export function saveGdriveClientCredentials(
   return getGdriveAuthStatus(db);
 }
 
-export function disconnectGoogleDrive(db: LibraryDatabase): GdriveAuthStatus {
+export async function disconnectGoogleDrive(db: LibraryDatabase): Promise<GdriveAuthStatus> {
   const stored = loadStored(db);
   cachedAccessToken = null;
   saveStored(db, {
@@ -118,7 +132,7 @@ export async function getGoogleDriveAccessToken(
   }
 
   const stored = loadStored(db);
-  const refreshToken = readRefreshToken(stored);
+  const refreshToken = await readRefreshToken(stored);
   if (!stored.clientId || !refreshToken) {
     throw new Error('Google Drive is not connected');
   }
@@ -164,7 +178,7 @@ export async function startGoogleDriveAuth(
   if (!cleanId) {
     throw new Error('Please enter your Google Client ID first.');
   }
-  saveGdriveClientCredentials(db, cleanId, clientSecret);
+  await saveGdriveClientCredentials(db, cleanId, clientSecret);
 
   const codeVerifier = base64Url(randomBytes(32));
   const codeChallenge = base64Url(createHash('sha256').update(codeVerifier).digest());
@@ -294,14 +308,14 @@ export async function startGoogleDriveAuth(
 
     let updated: StoredGdriveAuth;
     try {
-      updated = writeRefreshToken({ ...stored, clientId: cleanId, email }, tokenData.refresh_token);
+      updated = await writeRefreshToken({ ...stored, clientId: cleanId, email }, tokenData.refresh_token);
       saveStored(db, updated);
     } catch (err) {
       logWarn('gdrive-auth', `Failed to encrypt/save refresh token: ${String(err)}`);
       throw new Error(`Failed to save Google sign-in securely: ${err instanceof Error ? err.message : String(err)}`);
     }
 
-    const finalStatus = getGdriveAuthStatus(db);
+    const finalStatus = await getGdriveAuthStatus(db);
     if (!finalStatus.connected) {
       throw new Error('Google sign-in could not be verified after saving credentials.');
     }

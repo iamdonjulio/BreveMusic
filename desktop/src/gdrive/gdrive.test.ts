@@ -19,7 +19,7 @@ vi.mock('./auth', async (importOriginal) => {
 
 import { clearGdriveArtworkSessionCache, ensureGdriveTrackArtwork } from './artwork';
 import { saveGdriveFolders, scanGoogleDrive } from './indexer';
-import { gdriveStreamUrl, handleGdriveSourceRequest } from './protocol';
+import { gdriveStreamUrl, handleGdriveSourceRequest, setActiveGdriveStreamTrack } from './protocol';
 
 function makeTrack(overrides: Partial<SourceTrack> = {}): SourceTrack {
   return {
@@ -59,6 +59,7 @@ describe('Google Drive protocol, indexer & db coexistence', () => {
     db = new LibraryDatabase(join(tempDir, 'library.sqlite'), join(tempDir, 'artwork'));
     mockGetAccessToken.mockReset();
     clearGdriveArtworkSessionCache();
+    setActiveGdriveStreamTrack(null);
   });
 
   afterEach(() => {
@@ -274,5 +275,32 @@ describe('Google Drive protocol, indexer & db coexistence', () => {
     const art2 = await ensureGdriveTrackArtwork('gdrive_t1', db, fetchMock);
     expect(art2).toBe(art1);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('defaults missing Range to bytes=0- and aborts stale track requests on track switch', async () => {
+    const oldTrack = makeTrack({ id: 'gdrive_old', sourcePath: 'Track1.flac', streamUrl: gdriveStreamUrl('gdrive_old') });
+    const newTrack = makeTrack({ id: 'gdrive_new', sourcePath: 'Track2.flac', streamUrl: gdriveStreamUrl('gdrive_new') });
+    db.applyIncrementalSync('gdrive', [oldTrack, newTrack], []);
+    mockGetAccessToken.mockResolvedValue('valid-token');
+
+    setActiveGdriveStreamTrack('gdrive_old');
+    const seenRanges: Array<string | null> = [];
+    const fetchMock = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+      const h = new Headers(init?.headers);
+      seenRanges.push(h.get('range'));
+      return new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
+      });
+    }) as unknown as typeof fetch;
+
+    const pendingOld = handleGdriveSourceRequest(new Request(gdriveStreamUrl('gdrive_old')), db, fetchMock);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(seenRanges).toEqual(['bytes=0-']);
+
+    setActiveGdriveStreamTrack('gdrive_new');
+    const res = await pendingOld;
+    expect(res.status).toBe(499);
   });
 });

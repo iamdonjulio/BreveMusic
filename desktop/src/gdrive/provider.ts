@@ -29,7 +29,7 @@ export class GdriveSourceProvider implements SourceProvider {
   }
 
   async healthCheck(): Promise<SourceHealth> {
-    const auth = getGdriveAuthStatus(this.db);
+    const auth = await getGdriveAuthStatus(this.db);
     if (!auth.connected) {
       return { ok: false, message: 'Google Drive is not signed in' };
     }
