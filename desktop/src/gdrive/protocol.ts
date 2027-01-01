@@ -12,11 +12,17 @@ let activeStreamTrackId: string | null = null;
 let activeStreamGeneration = 0;
 const activeRequests = new Map<symbol, { trackId: string; controller: AbortController }>();
 
+const NO_STORE_HEADERS = {
+  'Content-Type': 'text/plain',
+  'Cache-Control': 'no-store',
+  'Access-Control-Allow-Origin': '*',
+} as const;
+
 /**
  * Sets the currently active Google Drive track and aborts any older in-flight
  * upstream `fetch` requests for previous tracks so stale responses cannot leak across skips.
  */
-export function setActiveGdriveStreamTrack(trackId: string | null): void {
+export function setActiveGdriveStreamTrack(trackId: string | null): number {
   activeStreamGeneration += 1;
   activeStreamTrackId = trackId;
   for (const [key, entry] of activeRequests) {
@@ -25,10 +31,12 @@ export function setActiveGdriveStreamTrack(trackId: string | null): void {
       activeRequests.delete(key);
     }
   }
+  return activeStreamGeneration;
 }
 
-export function gdriveStreamUrl(trackId: string): string {
-  return `${GDRIVE_SRC_SCHEME}://track/${encodeURIComponent(trackId)}`;
+export function gdriveStreamUrl(trackId: string, generation?: number): string {
+  const base = `${GDRIVE_SRC_SCHEME}://track/${encodeURIComponent(trackId)}`;
+  return generation !== undefined ? `${base}?g=${generation}` : base;
 }
 
 export function extractDriveFileId(trackId: string): string | null {
@@ -55,7 +63,7 @@ export async function handleGdriveSourceRequest(
     return new Response('Invalid URL', { status: 400 });
   }
   if (!trackId || trackId.includes('/') || trackId.includes('\\')) {
-    return new Response('Invalid track ID', { status: 400 });
+    return new Response('Invalid track ID', { status: 400, headers: NO_STORE_HEADERS });
   }
 
   // Offline-first: serve completed downloaded local copy if present on disk.
@@ -77,7 +85,7 @@ export async function handleGdriveSourceRequest(
   const fileId = extractDriveFileId(trackId);
   if (!track || track.source !== 'gdrive' || !fileId) {
     logWarn('gdrive-protocol', `Google Drive track not found: ${trackId}`);
-    return new Response('Not found', { status: 404 });
+    return new Response('Not found', { status: 404, headers: NO_STORE_HEADERS });
   }
 
   const mediaUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
@@ -86,7 +94,7 @@ export async function handleGdriveSourceRequest(
   const reqGeneration = activeStreamGeneration;
 
   if (activeStreamTrackId !== null && activeStreamTrackId !== trackId) {
-    return new Response('Aborted', { status: 499 });
+    return new Response('Aborted', { status: 499, headers: NO_STORE_HEADERS });
   }
 
   console.log(
@@ -94,14 +102,14 @@ export async function handleGdriveSourceRequest(
   );
 
   const reqKey = Symbol('gdrive-req');
-  const controller = new AbortController();
-  activeRequests.set(reqKey, { trackId, controller });
 
-  const combinedSignal = request.signal
-    ? AbortSignal.any([request.signal, controller.signal])
-    : controller.signal;
+  const attemptFetch = async (forceRefresh: boolean): Promise<Response> => {
+    const controller = new AbortController();
+    activeRequests.set(reqKey, { trackId, controller });
+    const combinedSignal = request.signal
+      ? AbortSignal.any([request.signal, controller.signal])
+      : controller.signal;
 
-  const doFetch = async (forceRefresh: boolean) => {
     const token = await getGoogleDriveAccessToken(db, forceRefresh, fetchFn);
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
@@ -111,11 +119,23 @@ export async function handleGdriveSourceRequest(
       controller.abort(new DOMException(`Header timeout after ${HEADER_TIMEOUT_MS}ms`, 'TimeoutError'));
     }, HEADER_TIMEOUT_MS);
     try {
-      return await fetchFn(mediaUrl, {
+      const res = await fetchFn(mediaUrl, {
         method: request.method === 'HEAD' ? 'HEAD' : 'GET',
         headers,
         signal: combinedSignal,
       });
+      if (res.status === 401 && !forceRefresh) {
+        return await attemptFetch(true);
+      }
+      return res;
+    } catch (err) {
+      const isTimeout =
+        (controller.signal.reason instanceof Error && controller.signal.reason.name === 'TimeoutError') ||
+        (err instanceof Error && err.name === 'TimeoutError');
+      if (isTimeout) {
+        throw new DOMException(`Header timeout after ${HEADER_TIMEOUT_MS}ms`, 'TimeoutError');
+      }
+      throw err;
     } finally {
       clearTimeout(headerTimer);
     }
@@ -123,24 +143,31 @@ export async function handleGdriveSourceRequest(
 
   let upstream: Response;
   try {
-    upstream = await doFetch(false);
-    if (upstream.status === 401) {
-      upstream = await doFetch(true);
+    try {
+      upstream = await attemptFetch(false);
+    } catch (firstErr) {
+      const isTimeout = firstErr instanceof Error && firstErr.name === 'TimeoutError';
+      const stillCurrent =
+        !request.signal?.aborted && (activeStreamTrackId === null || activeStreamTrackId === trackId);
+      if (isTimeout && stillCurrent) {
+        logWarn('gdrive-protocol', `Header timeout for ${trackId}, retrying once`);
+        upstream = await attemptFetch(false);
+      } else {
+        throw firstErr;
+      }
     }
   } catch (err) {
     activeRequests.delete(reqKey);
-    const isAbort =
-      request.signal?.aborted ||
-      controller.signal.aborted ||
-      (err instanceof Error && err.name === 'AbortError');
+    const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+    const isAbort = !isTimeout && (request.signal?.aborted || (err instanceof Error && err.name === 'AbortError'));
     const detail = err instanceof Error ? err.message : String(err);
-    if (isAbort && !(controller.signal.reason instanceof Error && controller.signal.reason.name === 'TimeoutError')) {
+    if (isAbort) {
       logWarn('gdrive-protocol', `Aborted ${trackId}: ${detail}`);
-      return new Response('Aborted', { status: 499 });
+      return new Response('Aborted', { status: 499, headers: NO_STORE_HEADERS });
     }
     logWarn('gdrive-protocol', `Stream failed for ${trackId}: ${detail}`);
     console.warn(`[${new Date().toISOString()}] [gdrive-protocol] fetch error for ${trackId}:`, err);
-    return new Response('Google Drive stream unavailable', { status: 502 });
+    return new Response('Google Drive stream unavailable', { status: 502, headers: NO_STORE_HEADERS });
   }
 
   activeRequests.delete(reqKey);
@@ -156,7 +183,7 @@ export async function handleGdriveSourceRequest(
     } catch {
       // Ignore cancel errors on stale streams.
     }
-    return new Response('Aborted', { status: 499 });
+    return new Response('Aborted', { status: 499, headers: NO_STORE_HEADERS });
   }
 
   console.log(
@@ -171,7 +198,7 @@ export async function handleGdriveSourceRequest(
     return new Response(errText || upstream.statusText, {
       status: upstream.status,
       statusText: upstream.statusText,
-      headers: { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' },
+      headers: NO_STORE_HEADERS,
     });
   }
 
@@ -179,6 +206,7 @@ export async function handleGdriveSourceRequest(
   const mime = mimeForAudioExt(extname(track.sourcePath)) ?? upstream.headers.get('content-type') ?? 'audio/flac';
   outHeaders.set('Content-Type', mime);
   outHeaders.set('Accept-Ranges', 'bytes');
+  outHeaders.set('Cache-Control', 'no-store');
   outHeaders.set('Access-Control-Allow-Origin', '*');
   const cl = upstream.headers.get('content-length');
   if (cl) outHeaders.set('Content-Length', cl);

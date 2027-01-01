@@ -302,5 +302,29 @@ describe('Google Drive protocol, indexer & db coexistence', () => {
     setActiveGdriveStreamTrack('gdrive_new');
     const res = await pendingOld;
     expect(res.status).toBe(499);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('retries once on TimeoutError and sets Cache-Control: no-store on responses', async () => {
+    const track = makeTrack({ id: 'gdrive_retry', sourcePath: 'Track.flac', streamUrl: gdriveStreamUrl('gdrive_retry') });
+    db.applyIncrementalSync('gdrive', [track], []);
+    mockGetAccessToken.mockResolvedValue('valid-token');
+
+    let attempts = 0;
+    const fetchMock = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new DOMException('Header timeout', 'TimeoutError');
+      }
+      return new Response(new Uint8Array([1, 2, 3]), {
+        status: 206,
+        headers: { 'content-range': 'bytes 0-2/100', 'content-length': '3' },
+      });
+    }) as unknown as typeof fetch;
+
+    const res = await handleGdriveSourceRequest(new Request(gdriveStreamUrl('gdrive_retry', 7)), db, fetchMock);
+    expect(attempts).toBe(2);
+    expect(res.status).toBe(206);
+    expect(res.headers.get('cache-control')).toBe('no-store');
   });
 });

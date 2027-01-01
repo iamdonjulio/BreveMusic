@@ -621,14 +621,14 @@ export function serveLibrary(getMainWindow: () => BrowserWindow | null, fromPage
       return { url: localStreamUrl(trackId), isLocal: true, localPath: track.sourcePath };
     }
     if (track.source === 'gdrive') {
-      setActiveGdriveStreamTrack(trackId);
+      const streamGen = setActiveGdriveStreamTrack(trackId);
       if (!track.artworkPath) {
         void ensureGdriveTrackArtwork(trackId, db).catch(() => {});
       }
       console.log(
         `[${new Date().toISOString()}] [stream] start track=${trackId} mode=gdrive format=${track.format ?? 'unknown'} path=${track.sourcePath} ms=${Date.now() - t0}`,
       );
-      return { url: gdriveStreamUrl(trackId), isLocal: false, localPath: null };
+      return { url: gdriveStreamUrl(trackId, streamGen), isLocal: false, localPath: null };
     }
     setActiveGdriveStreamTrack(null);
     const live = await resolveLiveRcloneStreamUrl(track);

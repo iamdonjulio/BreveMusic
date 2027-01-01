@@ -180,6 +180,7 @@ export class YouTubeEngine {
   private loading = false;
   private loadRequestId = 0;
   private activeAbort: AbortController | null = null;
+  private stopInFlight: Promise<void> | null = null;
 
   constructor(audio: HTMLAudioElement) {
     this.audio = audio;
@@ -260,19 +261,26 @@ export class YouTubeEngine {
   }
 
   async stop(): Promise<void> {
-    if (this.activeAbort && !this.activeAbort.signal.aborted) {
-      void desktop?.logs?.write?.('INFO', 'playback', 'abort/cleanup active stream');
-    }
-    this.activeAbort?.abort();
-    this.activeAbort = null;
-    if (this.exclusiveActive) {
-      this.clearExclusiveSession();
-      await releaseExclusiveSession();
-    }
-    this.audio.pause();
-    this.audio.currentTime = 0;
-    this.audio.removeAttribute('src');
-    this.audio.load();
+    if (this.stopInFlight) return this.stopInFlight;
+    const run = (async () => {
+      if (this.activeAbort && !this.activeAbort.signal.aborted) {
+        void desktop?.logs?.write?.('INFO', 'playback', 'abort/cleanup active stream');
+      }
+      this.activeAbort?.abort();
+      this.activeAbort = null;
+      if (this.exclusiveActive) {
+        this.clearExclusiveSession();
+        await releaseExclusiveSession();
+      }
+      this.audio.pause();
+      this.audio.currentTime = 0;
+      this.audio.removeAttribute('src');
+      this.audio.load();
+    })().finally(() => {
+      if (this.stopInFlight === run) this.stopInFlight = null;
+    });
+    this.stopInFlight = run;
+    return run;
   }
 
   async load(videoId: string, options: LoadOptions = {}): Promise<LoadedTrack> {
