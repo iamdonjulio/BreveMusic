@@ -671,7 +671,7 @@ export default function SourcesSettingsPage() {
                 onClick={() => setGdriveGuideOpen((v) => !v)}
               >
                 {gdriveGuideOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                <span>How to get a Client ID (2-minute setup)</span>
+                <span>{gdriveGuideOpen ? 'Hide setup guide' : 'View setup guide'}</span>
               </button>
 
               {!gdriveConnected && (
@@ -694,27 +694,61 @@ export default function SourcesSettingsPage() {
             </div>
 
             {gdriveGuideOpen && (
-              <ol className="list-decimal space-y-1.5 rounded-xl bg-white/[0.04] px-6 py-3 type-caption-1 text-secondary">
-                <li>Go to Google Cloud Console and create a new project.</li>
-                <li>
-                  Enable the <strong className="text-primary">Google Drive API</strong>.
-                </li>
-                <li>
-                  Go to <strong className="text-primary">OAuth consent screen</strong> → choose{' '}
-                  <strong className="text-primary">External</strong> → add your email.
-                </li>
-                <li>
-                  <strong className="text-primary">Important to stay signed in:</strong> Publish the app status to{' '}
-                  <strong className="text-primary">&ldquo;In production&rdquo;</strong> (no verification needed for personal
-                  use). If you leave it in &ldquo;Testing&rdquo; mode, Google will sign you out every 7 days.
-                </li>
-                <li>
-                  Go to <strong className="text-primary">Credentials</strong> →{' '}
-                  <strong className="text-primary">Create Credentials</strong> →{' '}
-                  <strong className="text-primary">OAuth client ID</strong> → choose{' '}
-                  <strong className="text-primary">Desktop app</strong> → copy the Client ID (and Client Secret, if shown).
-                </li>
-              </ol>
+              <div className="space-y-3 rounded-xl bg-white/[0.04] px-4 py-3 type-caption-1 text-secondary">
+                <ol className="list-decimal space-y-1.5 pl-4">
+                  <li>
+                    Go to Google Cloud Console and create a new project (e.g., <strong className="text-primary">BreveMusic</strong>).
+                  </li>
+                  <li>
+                    Enable the <strong className="text-primary">Google Drive API</strong>.
+                  </li>
+                  <li>
+                    Open <strong className="text-primary">OAuth consent screen</strong> (or{' '}
+                    <strong className="text-primary">Google Auth Platform → Audience</strong>) → choose{' '}
+                    <strong className="text-primary">External</strong> → add your email.
+                  </li>
+                  <li>
+                    <strong className="text-primary">Stay signed in:</strong> Publish the app status to{' '}
+                    <strong className="text-primary">&ldquo;In production&rdquo;</strong> (no verification needed). Leaving it
+                    in &ldquo;Testing&rdquo; signs you out every 7 days.
+                  </li>
+                  <li>
+                    Go to <strong className="text-primary">Credentials → Create Credentials → OAuth client ID → Desktop app</strong>{' '}
+                    and copy both the <strong className="text-primary">Client ID</strong> and{' '}
+                    <strong className="text-primary">Client Secret</strong>. On the one-time unverified app screen, click{' '}
+                    <strong className="text-primary">Advanced → Continue</strong>.
+                  </li>
+                </ol>
+                <ul className="list-disc space-y-1 border-t border-white/10 pt-2.5 pl-4 text-white/60">
+                  <li>
+                    <strong className="text-secondary">Error 403: access_denied</strong> — Publish to &ldquo;In production&rdquo;
+                    or add your Gmail under Test users.
+                  </li>
+                  <li>
+                    <strong className="text-secondary">client_secret is missing</strong> — Paste both Client ID and Client Secret.
+                  </li>
+                  <li>
+                    <strong className="text-secondary">Signed out after 7 days</strong> — Switch publishing status from Testing to
+                    &ldquo;In production&rdquo;.
+                  </li>
+                </ul>
+                <div className="pt-0.5">
+                  <a
+                    href="https://github.com/iamdonjulio/BreveMusic/blob/main/docs/google-drive-setup.md"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-primary underline underline-offset-2 hover:opacity-80"
+                    onClick={(e) => {
+                      if (desktop?.openExternal) {
+                        e.preventDefault();
+                        desktop.openExternal('https://github.com/iamdonjulio/BreveMusic/blob/main/docs/google-drive-setup.md');
+                      }
+                    }}
+                  >
+                    Open full guide on GitHub ↗
+                  </a>
+                </div>
+              </div>
             )}
           </div>
 

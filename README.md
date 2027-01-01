@@ -14,24 +14,27 @@
 
 <br/>
 
-[**Features**](#features) · [**Architecture**](#architecture) · [**Development**](#development) · [**Roadmap**](#roadmap) · [**Inspiration & Credits**](#inspiration)
+[**Features**](#features) · [**Google Drive Setup**](#google-drive-setup) · [**Architecture**](#architecture) · [**Development**](#development) · [**Roadmap**](#roadmap) · [**Inspiration & Credits**](#inspiration)
 
 </div>
 
 ---
 
-**Breve Music** is a local-first lossless desktop audio player built with Electron, React, SQLite, `rclone serve http`, and `music-metadata`. It keeps the frosted Apple Music-inspired desktop interface while streaming your personal lossless collection directly without mounts, cloud accounts, or background API polling.
+> **Status / Architecture Notice:** Breve Music is actively transitioning from its earlier `rclone`-based architecture to a simpler, direct **read-only Google Drive** player. Existing GitHub releases (`v1.0.0`, `v1.1.0`) are marked as **Beta (Legacy rclone builds)** while upcoming releases roll out the new direct Drive engine.
+
+**Breve Music** is a local-first lossless desktop audio player built with Electron, React, SQLite, and `music-metadata`. It keeps the frosted Apple Music-inspired desktop interface while streaming your personal lossless collection from **local folders** or directly from **Google Drive (read-only)** without mounts or third-party servers.
 
 ## <a id="features"></a>Features
 
 ### Source & Library Indexing
-- **Zero-mount `rclone` streaming** — spawns `rclone serve http` silently on launch with no WinFsp driver or mapped drive letter, full HTTP `Range` seeking on large `.flac`/`.wav`/`.aiff` files, and clean PID termination on exit.
-- **Incremental `rclone lsjson` sync** — lists `Path`, `Size`, and `ModTime` in a single `rclone lsjson -R --files-only` pass (with HTTP directory crawl fallback), skipping unchanged tracks, indexing only new or modified files, and removing deleted entries from SQLite.
-- **Header-only metadata extraction** — fetches initial byte ranges over HTTP and parses embedded tags and cover art via `music-metadata`, caching artwork locally under the app's user data directory.
-- **Optional Sync on launch & Force Rescan** — keep **Sync on launch** off for zero background API calls, or enable it in **Settings › Sources** to quietly sync changes once `rclone` is healthy.
+- **Local Folders & Direct Google Drive (Read-Only) streaming** — play local audio files (`bitchord-local-src://`) or stream directly from Google Drive (`bitchord-gdrive-src://`) with full HTTP `Range` seeking and accurate cached durations.
+- **Fast incremental recursive scanning** — select any parent folder (such as `Mujik`) and Breve Music recursively scans all subfolders, skipping unchanged files using size, timestamp, and checksum metadata.
+- **Lazy, disk-cached album artwork** — scans skip embedded art during indexing for speed, then lazily extract embedded covers, folder artwork (`cover.jpg` / `folder.jpg`), or online fallback art on demand and cache it locally on disk.
+- **Local encrypted credentials** — Google sign-in credentials and refresh tokens are encrypted locally via Electron `safeStorage` and sent only to Google (never to any third party).
+- **Legacy `rclone` & Cloud Tag Writeback (disabled by default)** — the earlier `rclone serve http` and cloud tag writeback pipeline remain gated behind feature flags and disabled by default.
 
 ### Playback & Audio Engine
-- **Windows Bit-Perfect output (WASAPI Exclusive)** — bypasses the OS mixer so lossless tracks reach your DAC at their native sample rate and bit depth.
+- **Windows Bit-Perfect output (WASAPI Exclusive)** — bypasses the OS mixer so lossless local tracks reach your DAC at their native sample rate and bit depth.
 - **Equal-power crossfade & Automix** — adjustable crossfade or on-device beat/key-aligned transitions.
 - **Karaoke vocal reduction**, **Sleep timer**, **Stats for nerds**, and **Quality badges**.
 - **Auto-resume** — restores your last track, queue, and playback position from local SQLite.
@@ -42,10 +45,14 @@
 - **Song Info modal** — displays real local file/source telemetry (`Source`, `Path`, `Size`, `Format`, `Sample Rate / Bit Depth`, `Bitrate`, `Duration`, `Album`, `Artist`, `Release date`, `Track ID`) plus optional cached MusicBrainz lookup when tags are missing.
 - **System tray, Windows taskbar thumbnail controls, media keys, and keyboard shortcuts**.
 
+## <a id="google-drive-setup"></a>Google Drive Setup
+
+See the step-by-step walkthrough in [**docs/google-drive-setup.md**](docs/google-drive-setup.md): create a **Desktop app** OAuth Client ID + Client Secret in Google Cloud Console, publish the consent screen to **"In production"** so you stay signed in, and click **Advanced → Continue** on the one-time unverified app screen.
+
 ## <a id="architecture"></a>Architecture
 
-- `shared/` (`@bitchord/shared`) — source-agnostic track, album, artist, playback state, and `SourceProvider` interfaces.
-- `desktop/` (`@bitchord/desktop`) — Electron main process, `node:sqlite` library cache (`library.sqlite`), artwork cache, `rclone` zero-mount process manager and header indexer, native WASAPI exclusive engine, and system tray.
+- `shared/` (`@bitchord/shared`) — source-agnostic track, album, artist, playback state, feature flags, and `SourceProvider` interfaces.
+- `desktop/` (`@bitchord/desktop`) — Electron main process, `node:sqlite` library cache (`library.sqlite`), artwork cache, direct Google Drive OAuth/indexer/protocol (`gdrive/`), local folder indexer/protocol (`local/`), native WASAPI exclusive engine, system tray, and legacy `rclone`/writeback modules (disabled by default).
 - `app/` (`@bitchord/app`) — React + Vite renderer UI, playback engine, Automix DSP, lyrics panel, and Settings.
 
 ## <a id="development"></a>Development
@@ -73,12 +80,12 @@ pnpm --filter @bitchord/desktop dist
 
 ## <a id="roadmap"></a>Roadmap
 
-- **Phase 2: Jellyfin `SourceProvider`** — direct lossless streaming and library sync alongside `rclone` using the same unified SQLite catalog and UI.
+- **Phase 2: Jellyfin `SourceProvider`** — direct lossless streaming and library sync alongside local folders and Google Drive using the same unified SQLite catalog and UI.
 
 ## <a id="inspiration"></a>Inspiration & Credits
 
 - Started as a fork of [**BitChord**](https://github.com/TeamBitChord/BitChord-PC), keeping its Apple Music-inspired desktop interface, Windows bit-perfect WASAPI audio pipeline, and lyrics experience while stripping away cloud-streaming dependencies.
-- Inspired by [**Symfonium**](https://symfonium.app/) for seamless cloud-to-local lossless playback — adapted into a clean, local-first desktop player powered by `rclone` and SQLite.
+- Inspired by [**Symfonium**](https://symfonium.app/) for seamless cloud-to-local lossless playback — adapted into a clean, local-first desktop player powered by direct Drive streaming, local folders, and SQLite.
 
 ---
 
